@@ -1,0 +1,13 @@
+[package]
+name = "fracture-mechanics-in-rust"
+version = "0.1.0"
+edition = "2021"
+
+[[test]]
+name = "layer1a_reuse_gate"
+path = "test/layer1a_reuse_gate.rs"
+
+[dependencies]
+fem = { package = "fieldcraft-fem", path = "../fieldcraft-WARP3D/crates/fem" }
+solver = { package = "fieldcraft-solver", path = "../fieldcraft-WARP3D/crates/solver" }
+model = { package = "fieldcraft-model", path = "../fieldcraft-WARP3D/crates/model" }

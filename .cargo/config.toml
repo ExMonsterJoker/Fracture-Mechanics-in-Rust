@@ -1,0 +1,8 @@
+# Local WSL 2 build config for ExMonsterJoker/Fracture-Mechanics-in-Rust
+# Add `.cargo/config.toml` to `.git/info/exclude` so this machine-specific path stays untracked.
+
+[build]
+rustc-wrapper = "sccache"
+incremental = false
+jobs = 8
+target-dir = "/home/lenovo/.cache/cargo-targets/slot-5"
