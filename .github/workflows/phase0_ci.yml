@@ -1,0 +1,34 @@
+name: Phase 0 Layer 1A Reuse Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
+
+jobs:
+  tier1:
+    name: Tier 1 Reuse Gate (BM-00a..BM-00f)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify Rust >= 1.95
+        run: |
+          rustc --version
+          cargo --version
+      - name: Run Tier 1 locked tests
+        run: cargo test --locked --test layer1a_reuse_gate --message-format=short
+
+  bm00f-profile:
+    name: BM-00f Release Memory & NR Profile
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run BM-00f release profiling
+        run: cargo test --locked --test layer1a_reuse_gate bm00f --release -- --ignored --nocapture --message-format=short

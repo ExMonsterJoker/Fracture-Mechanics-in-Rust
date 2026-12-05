@@ -1,13 +1,14 @@
 [package]
 name = "fracture-mechanics-in-rust"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 
 [[test]]
 name = "layer1a_reuse_gate"
-path = "test/layer1a_reuse_gate.rs"
+path = "test/layer1a_reuse_gate/main.rs"
 
 [dependencies]
-fem = { package = "fieldcraft-fem", path = "../fieldcraft-WARP3D/crates/fem" }
-solver = { package = "fieldcraft-solver", path = "../fieldcraft-WARP3D/crates/solver" }
-model = { package = "fieldcraft-model", path = "../fieldcraft-WARP3D/crates/model" }
+fem = { package = "fieldcraft-fem", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
+solver = { package = "fieldcraft-solver", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
+model = { package = "fieldcraft-model", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
