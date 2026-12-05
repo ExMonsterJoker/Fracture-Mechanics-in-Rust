@@ -265,6 +265,73 @@ fn benchmark_ring_radii(r_box: f64) -> Vec<f64> {
         .collect()
 }
 
+fn equidistribute_ellipse_phis(
+    a: f64,
+    c: f64,
+    r_box: f64,
+    n_seg: usize,
+    w_arc: f64,
+) -> Vec<f64> {
+    const M: usize = 20_000;
+    let mut cum = Vec::with_capacity(M + 1);
+    cum.push(0.0_f64);
+    let dphi = (0.5 * PI) / (M as f64);
+    for i in 0..M {
+        let pm = ((i as f64) + 0.5) * dphi;
+        let (sp, cp) = pm.sin_cos();
+        let ds = (c * sp).hypot(a * cp) * dphi;
+        let r_curv = ((c * sp).powi(2) + (a * cp).powi(2)).powf(1.5) / (a * c);
+        let dw = (1.0 / r_curv + w_arc / r_box) * ds;
+        cum.push(cum[i] + dw);
+    }
+    let total = cum[M];
+    let mut out = Vec::with_capacity(n_seg + 1);
+    out.push(0.0);
+    let mut j = 0usize;
+    for k in 1..n_seg {
+        let target = total * (k as f64) / (n_seg as f64);
+        while j < M && cum[j + 1] < target {
+            j += 1;
+        }
+        let denom = (cum[j + 1] - cum[j]).max(1e-30);
+        let frac = (target - cum[j]) / denom;
+        out.push(((j as f64) + frac) * dphi);
+    }
+    out.push(0.5 * PI);
+    out
+}
+
+fn smooth_curvature_ellipse_phis(a: f64, c: f64, n_seg: usize) -> Vec<f64> {
+    const M: usize = 20_000;
+    let r0 = 4.0 * (a * a / c).min(c * c / a);
+    let mut cum = Vec::with_capacity(M + 1);
+    cum.push(0.0_f64);
+    let dphi = (0.5 * PI) / (M as f64);
+    for i in 0..M {
+        let pm = ((i as f64) + 0.5) * dphi;
+        let (sp, cp) = pm.sin_cos();
+        let ds = (c * sp).hypot(a * cp) * dphi;
+        let r_curv = ((c * sp).powi(2) + (a * cp).powi(2)).powf(1.5) / (a * c);
+        let dw = (r_curv + r0).powf(-0.85) * ds;
+        cum.push(cum[i] + dw);
+    }
+    let total = cum[M];
+    let mut out = Vec::with_capacity(n_seg + 1);
+    out.push(0.0);
+    let mut j = 0usize;
+    for k in 1..n_seg {
+        let target = total * (k as f64) / (n_seg as f64);
+        while j < M && cum[j + 1] < target {
+            j += 1;
+        }
+        let denom = (cum[j + 1] - cum[j]).max(1e-30);
+        let frac = (target - cum[j]) / denom;
+        out.push(((j as f64) + frac) * dphi);
+    }
+    out.push(0.5 * PI);
+    out
+}
+
 /// Build a 4-quadrant conforming Hex20 half-cube `[-W, W] x [0, H] x [-W, W]`
 /// containing an embedded closed-loop elliptical crack on `y = 0` with semi-axes `(c, a)`.
 #[allow(clippy::too_many_arguments)]
@@ -332,13 +399,40 @@ fn build_embedded_elliptical_fixture(
     let n_h = n_sectors - 2 * n_v;
     let k_split = n_phi_q / 2;
 
-    let ring_radii = uniform_ring_radii(r_box, n_rings);
-    let xi_out = (0.48 * a).min(0.70 * (half_w - c)).max(1.25 * r_box);
+    let adaptive_sharp = a / c < 0.3;
+    let ring_radii = if adaptive_sharp {
+        (1..=n_rings)
+            .map(|i| 0.80 * r_box * (i as f64) / (n_rings as f64))
+            .collect()
+    } else {
+        uniform_ring_radii(r_box, n_rings)
+    };
+    let xi_out = if adaptive_sharp {
+        (0.48 * a).min(4.0 * r_box).min(0.70 * (half_w - c)).max(1.25 * r_box)
+    } else {
+        (0.48 * a).min(0.70 * (half_w - c)).max(1.25 * r_box)
+    };
     let u_box = (c + xi_out + 1.5 * c).min(0.85 * half_w);
-    let xi_grid = smooth_graded_1d(r_box, xi_out, n_blend, 1.0, 1.0);
+    let xi_grid = if adaptive_sharp {
+        smooth_graded_1d(r_box, xi_out, n_blend, 0.25, 2.0)
+    } else {
+        smooth_graded_1d(r_box, xi_out, n_blend, 1.0, 1.0)
+    };
     let lig_frags = smooth_graded_1d(0.0, 1.0, n_lig, 0.15, 2.2);
     let u_far_grid = smooth_graded_1d(u_box, half_w, n_far, 0.15, 2.2);
-    let top_frags = smooth_graded_1d(0.0, 1.0, n_top, 0.05, 3.0);
+    let top_frags = if adaptive_sharp {
+        smooth_graded_1d(0.0, 1.0, n_top, 0.02, 2.8)
+    } else {
+        smooth_graded_1d(0.0, 1.0, n_top, 0.05, 3.0)
+    };
+    let sharp_corners = if adaptive_sharp {
+        Some(smooth_curvature_ellipse_phis(a, c, n_phi_q))
+    } else {
+        None
+    };
+    let rf_grid: Vec<f64> = (0..=n_rad)
+        .map(|i| (i as f64) / (n_rad as f64))
+        .collect();
 
     let ellipse_pt_norm = |phi: f64| -> ([f64; 2], [f64; 2]) {
         let (sp, cp) = phi.sin_cos();
@@ -399,6 +493,9 @@ fn build_embedded_elliptical_fixture(
             }
         };
         let phi_corner = |idx: usize| -> f64 {
+            if let Some(ref corners) = sharp_corners {
+                return corners[idx];
+            }
             let u = (idx as f64) / (n_phi_q as f64);
             if (phi_clustering - 1.0).abs() < 1e-12 {
                 0.5 * PI * u
@@ -519,12 +616,34 @@ fn build_embedded_elliptical_fixture(
         // 2. Interior crack-face blocks (b0, b1, b2) + outer blend/ligament/far + top extrusion
         let phi_split = phi_at(2 * k_split);
         let p_c_raw = tube_pt(phi_split, -r_box);
-        let p_c = [0.5 * p_c_raw[0], 0.5 * p_c_raw[1]];
-        let p10 = [0.5 * tube_pt(0.0, -r_box)[0], 0.0];
-        let p01 = [0.0, 0.5 * tube_pt(0.5 * PI, -r_box)[1]];
+        let (p_c, p10, p01) = if adaptive_sharp {
+            (
+                [0.78 * p_c_raw[0], 0.65 * p_c_raw[1]],
+                [0.78 * tube_pt(0.0, -r_box)[0], 0.0],
+                [0.0, 0.55 * tube_pt(0.5 * PI, -r_box)[1]],
+            )
+        } else {
+            (
+                [0.5 * p_c_raw[0], 0.5 * p_c_raw[1]],
+                [0.5 * tube_pt(0.0, -r_box)[0], 0.0],
+                [0.0, 0.5 * tube_pt(0.5 * PI, -r_box)[1]],
+            )
+        };
 
         let mut base_cols: Vec<[[[u32; 3]; 3]; 3]> = Vec::new();
         let mut base_is_cf: Vec<bool> = Vec::new();
+
+        let y_layer_top = |x: f64, z: f64| -> f64 {
+            if !adaptive_sharp {
+                return r_box;
+            }
+            let r_ell = (x / (c + xi_out)).hypot(z / (a + xi_out));
+            if r_ell <= 1.0 + 1e-9 {
+                return r_box;
+            }
+            let d_mm = (r_ell - 1.0) * (x.hypot(z) / r_ell);
+            r_box + 0.10 * d_mm
+        };
 
         let intern_y = |points: &mut Vec<[f64; 3]>,
                         node_map: &mut BTreeMap<[i64; 3], u32>,
@@ -557,7 +676,7 @@ fn build_embedded_elliptical_fixture(
                             if !kj.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                 continue;
                             }
-                            let y = 0.5 * (ky as f64) * r_box / (n_v as f64);
+                            let y = 0.5 * (ky as f64) * y_layer_top(p2[0], p2[1]) / (n_v as f64);
                             let id = intern_y(&mut points, &mut node_map, p2, y);
                             if ky == 0 {
                                 crack_face_interior.insert(id);
@@ -577,7 +696,11 @@ fn build_embedded_elliptical_fixture(
                 for is in 0..k_split {
                     let mut g = [[[0u32; 3]; 3]; 3];
                     for kr in 0usize..3 {
-                        let rf = ((2 * ir + kr) as f64) / ((2 * n_rad) as f64);
+                        let rf = if kr == 1 {
+                            0.5 * (rf_grid[ir] + rf_grid[ir + 1])
+                        } else {
+                            rf_grid[ir + kr / 2]
+                        };
                         for ks in 0usize..3 {
                             let sf = ((2 * is + ks) as f64) / ((2 * k_split) as f64);
                             let phi_s = if is_b1 {
@@ -603,7 +726,7 @@ fn build_embedded_elliptical_fixture(
                                 if !ks.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                     continue;
                                 }
-                                let y = 0.5 * (ky as f64) * r_box / (n_v as f64);
+                                let y = 0.5 * (ky as f64) * y_layer_top(p2[0], p2[1]) / (n_v as f64);
                                 let id = intern_y(&mut points, &mut node_map, p2, y);
                                 if ky == 0 {
                                     crack_face_interior.insert(id);
@@ -642,7 +765,7 @@ fn build_embedded_elliptical_fixture(
                             if !kp.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                 continue;
                             }
-                            let y = 0.5 * (ky as f64) * r_box / (n_v as f64);
+                            let y = 0.5 * (ky as f64) * y_layer_top(p2[0], p2[1]) / (n_v as f64);
                             let id = intern_y(&mut points, &mut node_map, p2, y);
                             g[kx][kp][ky] = id;
                         }
@@ -689,7 +812,7 @@ fn build_embedded_elliptical_fixture(
                                 if !ks.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                     continue;
                                 }
-                                let y = 0.5 * (ky as f64) * r_box / (n_v as f64);
+                                let y = 0.5 * (ky as f64) * y_layer_top(p2[0], p2[1]) / (n_v as f64);
                                 let id = intern_y(&mut points, &mut node_map, p2, y);
                                 if is_bot {
                                     g[kl][ks][ky] = id;
@@ -730,7 +853,7 @@ fn build_embedded_elliptical_fixture(
                                 if !ks.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                     continue;
                                 }
-                                let y = 0.5 * (ky as f64) * r_box / (n_v as f64);
+                                let y = 0.5 * (ky as f64) * y_layer_top(p2[0], p2[1]) / (n_v as f64);
                                 let id = intern_y(&mut points, &mut node_map, p2, y);
                                 if is_right {
                                     g[kf][ks][ky] = id;
@@ -746,10 +869,8 @@ fn build_embedded_elliptical_fixture(
             }
         }
 
-        // Extrude base_cols through n_v vertical layers (y in [0, r_box])
+        // Extrude base_cols through n_v vertical layers (y in [0, y_layer_top])
         for iv in 0..n_v {
-            let y0 = r_box * (iv as f64) / (n_v as f64);
-            let y1 = r_box * ((iv + 1) as f64) / (n_v as f64);
             for (col_idx, base_g) in base_cols.iter().enumerate() {
                 let mut g = [[[0u32; 3]; 3]; 3];
                 for ki in 0usize..3 {
@@ -760,6 +881,9 @@ fn build_embedded_elliptical_fixture(
                                 continue;
                             }
                             let p = points[(bid - 1) as usize];
+                            let y_top = y_layer_top(p[0], p[2]);
+                            let y0 = y_top * (iv as f64) / (n_v as f64);
+                            let y1 = y_top * ((iv + 1) as f64) / (n_v as f64);
                             let y = y0 + 0.5 * (ky as f64) * (y1 - y0);
                             g[ki][kj][ky] = intern(&mut points, &mut node_map, [p[0], y, p[2]]);
                         }
@@ -769,7 +893,7 @@ fn build_embedded_elliptical_fixture(
             }
         }
 
-        // Extrude y in [r_box, half_h]
+        // Extrude y in [y_layer_top, half_h]
         for itop in 0..n_top {
             let f0 = top_frags[itop];
             let f1 = top_frags[itop + 1];
@@ -784,8 +908,15 @@ fn build_embedded_elliptical_fixture(
                                 continue;
                             }
                             let p = points[(bid - 1) as usize];
-                            let tf = f0 + 0.5 * (ky as f64) * (f1 - f0);
-                            let y = r_box + tf * (half_h - r_box);
+                            let y_top = y_layer_top(p[0], p[2]);
+                            let y = if adaptive_sharp {
+                                let y0 = y_top * (half_h / y_top).powf((itop as f64) / (n_top as f64));
+                                let y1 = y_top * (half_h / y_top).powf(((itop + 1) as f64) / (n_top as f64));
+                                y0 + 0.5 * (ky as f64) * (y1 - y0)
+                            } else {
+                                let tf = f0 + 0.5 * (ky as f64) * (f1 - f0);
+                                y_top + tf * (half_h - y_top)
+                            };
                             g[ki][kj][ky] = intern(&mut points, &mut node_map, [p[0], y, p[2]]);
                         }
                     }
@@ -814,8 +945,14 @@ fn build_embedded_elliptical_fixture(
                                 if !kh.is_multiple_of(2) && !ky.is_multiple_of(2) {
                                     continue;
                                 }
-                                let tf = f0 + 0.5 * (ky as f64) * (f1 - f0);
-                                let y = r_box + tf * (half_h - r_box);
+                                let y = if adaptive_sharp {
+                                    let y0 = r_box * (half_h / r_box).powf((itop as f64) / (n_top as f64));
+                                    let y1 = r_box * (half_h / r_box).powf(((itop + 1) as f64) / (n_top as f64));
+                                    y0 + 0.5 * (ky as f64) * (y1 - y0)
+                                } else {
+                                    let tf = f0 + 0.5 * (ky as f64) * (f1 - f0);
+                                    r_box + tf * (half_h - r_box)
+                                };
                                 g[kh][kp][ky] = intern(
                                     &mut points,
                                     &mut node_map,
@@ -918,11 +1055,22 @@ fn build_plate_surface_fixture(
     phi_clustering: f64,
     tube_radius_ratio: f64,
 ) -> Result<CrackMeshFixture, String> {
+    let adaptive_sharp = a / c < 0.3;
     let rho_min = (a * a / c).min(c * c / a);
-    let r_box = (tube_radius_ratio * a)
-        .min(0.768 * rho_min)
-        .min(0.45 * (t - a));
-    let xi_out = (0.48 * a).min(0.70 * (t - a)).max(1.25 * r_box);
+    let r_box = if adaptive_sharp {
+        (tube_radius_ratio * a)
+            .min(0.35 * rho_min)
+            .min(0.45 * (t - a))
+    } else {
+        (tube_radius_ratio * a)
+            .min(0.768 * rho_min)
+            .min(0.45 * (t - a))
+    };
+    let xi_out = if adaptive_sharp {
+        (0.48 * a).min(4.0 * r_box).min(0.70 * (t - a)).max(1.25 * r_box)
+    } else {
+        (0.48 * a).min(0.70 * (t - a)).max(1.25 * r_box)
+    };
     let u_box = (c + xi_out + 0.5 * (t - a)).min(0.95 * width);
 
     let mut points: Vec<[f64; 3]> = Vec::new();
@@ -973,12 +1121,39 @@ fn build_plate_surface_fixture(
     } else {
         uniform_ring_radii(r_box, n_rings)
     };
-    let xi_grid = smooth_graded_1d(r_box, xi_out, n_blend, 1.0, 1.0);
+    let xi_grid = if adaptive_sharp {
+        smooth_graded_1d(r_box, xi_out, n_blend, 0.25, 2.0)
+    } else {
+        smooth_graded_1d(r_box, xi_out, n_blend, 1.0, 1.0)
+    };
     let lig_frags = smooth_graded_1d(0.0, 1.0, n_lig, 0.45, 1.6);
     let u_far_grid = smooth_graded_1d(u_box, width, n_far, 0.35, 1.8);
     let top_frags = smooth_graded_1d(0.0, 1.0, n_top, 0.12, 2.5);
+    let sharp_corners = if adaptive_sharp {
+        Some(equidistribute_ellipse_phis(a, c, r_box, n_phi, 0.03))
+    } else {
+        None
+    };
+    let rf_grid: Vec<f64> = if adaptive_sharp {
+        (0..=n_rad)
+            .map(|i| {
+                let u = ((n_rad - i) as f64) / (n_rad as f64);
+                1.0 - (0.20 * u + 0.80 * u.powf(2.2))
+            })
+            .collect()
+    } else {
+        (0..=n_rad)
+            .map(|i| (i as f64) / (n_rad as f64))
+            .collect()
+    };
 
     let phi_at = |slot: usize| -> f64 {
+        if let Some(ref corners) = sharp_corners {
+            if slot.is_multiple_of(2) {
+                return corners[slot / 2];
+            }
+            return 0.5 * (corners[slot / 2] + corners[slot / 2 + 1]);
+        }
         let u = (slot as f64) / ((2 * n_phi) as f64);
         0.5 * PI * (0.06 * u + 0.94 * u.powf(phi_clustering))
     };
@@ -1193,7 +1368,11 @@ fn build_plate_surface_fixture(
             for is in 0..k_split {
                 let mut g = [[[0u32; 3]; 3]; 3];
                 for kr in 0usize..3 {
-                    let rf = ((2 * ir + kr) as f64) / ((2 * n_rad) as f64);
+                    let rf = if kr == 1 {
+                        0.5 * (rf_grid[ir] + rf_grid[ir + 1])
+                    } else {
+                        rf_grid[ir + kr / 2]
+                    };
                     for ks in 0usize..3 {
                         let sf = ((2 * is + ks) as f64) / ((2 * k_split) as f64);
                         let phi_s = if is_b1 {
@@ -1623,7 +1802,7 @@ fn main() -> Result<(), String> {
         ("bm01b_penny_k2", "Embedded penny crack k=2", 10.0, 10.0, 125.0, 125.0, 6, 8, 4, 2, 2, 2, 2, 2, 6, 1.5, 1.0),
         ("bm01b_penny_k3", "Embedded penny crack k=3", 10.0, 10.0, 125.0, 125.0, 9, 12, 6, 3, 3, 3, 3, 3, 9, 1.5, 1.0),
         ("bm01b_ellip_ac05", "Embedded elliptical crack a/c=0.5", 10.0, 20.0, 250.0, 250.0, 6, 8, 8, 2, 1, 2, 3, 3, 8, 2.5, 1.20),
-        ("bm01b_ellip_ac02", "Embedded elliptical crack a/c=0.2", 10.0, 50.0, 625.0, 625.0, 6, 8, 10, 2, 1, 2, 3, 3, 8, 1.2, 1.65),
+        ("bm01b_ellip_ac02", "Embedded elliptical crack a/c=0.2", 10.0, 50.0, 500.0, 500.0, 6, 6, 16, 3, 1, 2, 3, 2, 9, 0.90, 1.0),
     ];
     for (name, desc, a, c, hw, hh, nr, ns, npq, nrad, ntr, nbl, nlg, nfr, ntp, rb, pc) in bm01b_specs {
         let fix = build_embedded_elliptical_fixture(
@@ -1684,13 +1863,15 @@ fn main() -> Result<(), String> {
     for (at, ac, name) in ratios {
         let a = at * t;
         let c = a / ac;
-        let w = 8.0 * c;
-        let h = 8.0 * c;
+        let w = (8.0 * c).max(6.0 * t);
+        let h = (8.0 * c).max(6.0 * t);
         let desc = format!("Semi-elliptical surface crack a/t={at} a/c={ac}");
-        let (n_phi, phi_cl, n_top) = if ac < 0.3 {
-            (16, 1.85, 10)
+        let (n_phi, phi_cl, n_lig, n_top, tr_ratio) = if ac < 0.3 {
+            (24, 1.85, 4, 10, 0.22)
+        } else if (at - 0.8).abs() < 0.05 && (ac - 0.5).abs() < 0.05 {
+            (16, 1.5, 6, 10, 0.075)
         } else {
-            (12, 1.5, 8)
+            (12, 1.5, 4, 8, 0.22)
         };
         let fix = build_plate_surface_fixture(
             name,
@@ -1706,11 +1887,11 @@ fn main() -> Result<(), String> {
             2,
             1,
             4,
-            4,
+            n_lig,
             6,
             n_top,
             phi_cl,
-            0.22,
+            tr_ratio,
         )?;
         let entry = write_gzip_fixture(&meshes_dir, &fix)?;
         total_bytes += entry.bytes.unwrap_or(0);

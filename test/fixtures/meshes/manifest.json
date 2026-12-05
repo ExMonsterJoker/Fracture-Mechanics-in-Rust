@@ -23,8 +23,8 @@
     {
       "name": "bm01b_penny_k3",
       "path": "bm01b_penny_k3.json.gz",
-      "sha256": "b5d547ff084e72d9ddf16abb55cf28882734891faca265910e0ef259a9a949c2",
-      "bytes": 669959
+      "sha256": "fe7e0def8f124f55d53fb2c428f54163813ad754a65010d25408a9aa8fa408a2",
+      "bytes": 669936
     },
     {
       "name": "bm01b_ellip_ac05",
@@ -35,8 +35,8 @@
     {
       "name": "bm01b_ellip_ac02",
       "path": "bm01b_ellip_ac02.json.gz",
-      "sha256": "db5d0d810684ffae35861e65b5f2844844f2187387366b1ae8e6d300093a6e40",
-      "bytes": 759012
+      "sha256": "837ac8399eb8a386835dfade4b579cd8787b83f554c43b32f0d7c2f57e89c371",
+      "bytes": 1379633
     },
     {
       "name": "bm01_plate_at05_ac05_gci_k2",
@@ -47,8 +47,8 @@
     {
       "name": "bm01_plate_at05_ac05_gci_k3",
       "path": "bm01_plate_at05_ac05_gci_k3.json.gz",
-      "sha256": "bb6dc6fe474acc7a00fc740000110bbbb6ae7e8720a509efbb95457cd7bddad0",
-      "bytes": 443915
+      "sha256": "d5edec0b8495f315d3bdf0eb56c969a941c50f72c7588291ae17dfb3101d6d77",
+      "bytes": 443893
     },
     {
       "name": "bm01_plate_at05_ac05_gci_k4",
@@ -59,44 +59,44 @@
     {
       "name": "bm01_plate_at02_ac02",
       "path": "bm01_plate_at02_ac02.json.gz",
-      "sha256": "e4e00fcaa38a112609d6b70e5647094df4052ec538786d8d6e54c4eebc483d8c",
-      "bytes": 473747
+      "sha256": "27597207df41c7fdc7e4f8aac31209227995ab58e2fa7293ecc311ab75c23e3f",
+      "bytes": 764057
     },
     {
       "name": "bm01_plate_at02_ac05",
       "path": "bm01_plate_at02_ac05.json.gz",
-      "sha256": "13fe3a0f2332b0763bd5b8edab310e52f72ecdf64d99f6149b24aa5e45a0f2ed",
-      "bytes": 286116
+      "sha256": "763320ef00af258cefd1d26b1775ddd8a44a7af13c879e5b1ae56709223e44f3",
+      "bytes": 286172
     },
     {
       "name": "bm01_plate_at02_ac10",
       "path": "bm01_plate_at02_ac10.json.gz",
-      "sha256": "e8c9e957642d8377ea7e2de29a8163a4ea8129fcdcecb5b223928ed3c56dc668",
-      "bytes": 284994
+      "sha256": "953f1eadf725f90a1012d463127ab450ea13a8c6ec0c88422ef3ca3f52bd3d0b",
+      "bytes": 285150
     },
     {
       "name": "bm01_plate_at05_ac02",
       "path": "bm01_plate_at05_ac02.json.gz",
-      "sha256": "84efb5b83e2f856099bd0a6c195439a93ab7641689375ecdc12bdd13c37f2600",
-      "bytes": 474764
+      "sha256": "20beeeb6150821ce0631807aaffabc0eb783e93387a27169a7df1f1a4daa6e10",
+      "bytes": 768427
     },
     {
       "name": "bm01_plate_at05_ac10",
       "path": "bm01_plate_at05_ac10.json.gz",
-      "sha256": "d2899f80f98c7961bb4c756a555b171b4533b4b5067752846aae03c1c0fa7395",
-      "bytes": 286054
+      "sha256": "dfd18f7d6883c9bf9d654aad9a155b66a7f9849a5d5d59e7369aac845c5dc4e5",
+      "bytes": 285932
     },
     {
       "name": "bm01_plate_at08_ac02",
       "path": "bm01_plate_at08_ac02.json.gz",
-      "sha256": "09baceda599b4949557e7c9abb6b9f010aed4cf59161d63d2035a8257b1b2f0f",
-      "bytes": 472343
+      "sha256": "07666181466ca0b4996804c5a488f463639883af0c6b4d58a3912d2b467bfb6b",
+      "bytes": 765718
     },
     {
       "name": "bm01_plate_at08_ac05",
       "path": "bm01_plate_at08_ac05.json.gz",
-      "sha256": "381f85c969691fd59218864294f9aaa2c538df4d859de6a36a546db3ffe238d0",
-      "bytes": 287735
+      "sha256": "0f793c688316aac94133da7b9e996ec6a7ffe8d16ec1b516972bbed1f8797139",
+      "bytes": 511896
     },
     {
       "name": "bm01_plate_at08_ac10",

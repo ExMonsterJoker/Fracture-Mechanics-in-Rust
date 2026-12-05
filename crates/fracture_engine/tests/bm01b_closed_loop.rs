@@ -169,7 +169,10 @@ fn solve_embedded_crack(
     solve_nonlinear_with(
         &m,
         Some("Elastic"),
-        &Limits::default(),
+        &Limits {
+            max_factor_entries: 750_000_000,
+            ..Limits::default()
+        },
         NonlinearOptions {
             initial: None,
             observer: Some(&mut observer),

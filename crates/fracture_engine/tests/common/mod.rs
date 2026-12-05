@@ -440,6 +440,10 @@ pub struct Warp3dGoldenFixture {
     pub young: f64,
     pub poisson: f64,
     pub sigma_0: f64,
+    #[serde(default)]
+    pub sigma_t: Option<f64>,
+    #[serde(default)]
+    pub sigma_b: Option<f64>,
     pub rings: Vec<usize>,
     pub stations: Vec<Warp3dStationGolden>,
 }
