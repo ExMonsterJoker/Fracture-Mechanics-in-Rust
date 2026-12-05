@@ -123,34 +123,34 @@ Do **not** modify `../fieldcraft-layer1a` during Stage 1. Implement tests in ord
 Execute each patch as **one isolated commit** on `feat/layer1a-fracture-patches` inside `../fieldcraft-layer1a`, paired immediately with its gate test in `Fracture-Mechanics-in-Rust`. After every patch, verify zero upstream regressions with:
 
 ```bash
-cargo test -p fieldcraft-fem -p fieldcraft-solver --lib --release --message-format=short
+cargo test -p fieldcraft-fem -p fieldcraft-solver --release --message-format=short
 ```
 
-### Step 2.1 — Patch 1 (`W_mech`) & Gate `BM-00g`
+### Step 2.1 — Patch 1 ($W_{\text{mech},0}$) & Gate `BM-00g`
 
-- **Layer 1A Patch (`crates/fem/src/plasticity.rs`, `crates/fem/src/elastoplastic.rs`):**
-  - Track incremental mechanical stress-work density $W_{\text{mech}} = W_e + W_p = \int \sigma_{ij}\,d\varepsilon_{ij}^{\text{mech}}$ per unit current volume inside `PointState` and committed step history.
-  - Ensure elastic unloading recovers $\Delta W_{\text{mech}} = -W_e$ while preserving irreversible accumulated $W_p$.
+- **Layer 1A Patch (`crates/fem/src/plasticity.rs`, `crates/fem/src/elastoplastic.rs`, `crates/fem/src/constitutive.rs`, `crates/fem/src/finite.rs`):**
+  - Track cumulative reference-volume plastic work $W_{p,0}$ per $dV_0$ in committed history (`HISTORY = 14`, `W_PLASTIC = 13`, scaled by $J_\theta = \det F_\theta$ under finite-strain thermal expansion) paired with closed-form reference-volume elastic strain energy $W_{e,0}$ (`W_mech,0 = W_e,0 + W_p,0`).
+  - Ensure elastic unloading recovers $\Delta W_{\text{mech},0} = -W_{e,0}$ while preserving irreversible accumulated $W_{p,0}$.
 - **Gate (`bm00g.rs`):**
-  1. Monotonic coaxial finite-strain tension: exact $W_e, W_p, W_{\text{tot}}$ error `< 1e-9`.
-  2. Cyclic load-unload-reverse cycle: verify $\Delta W_{\text{mech}} = -W_e$ on unload ($W_p$ unchanged) and accurate Bauschinger reverse yield.
-  3. Ramberg-Osgood `Flow::Table` discretization ($N \ge 50$ log-spaced points starting at $0.50\,\sigma_0$): $W_p$ error `< 0.05%` vs. analytical EPRI NP-1931 integral.
+  1. Monotonic coaxial finite-strain tension: exact $W_{e,0}, W_{p,0}, W_{\text{mech},0}$ error `< 1e-9`.
+  2. Cyclic load-unload-reverse cycle: verify $\Delta W_{\text{mech},0} = -W_{e,0}$ on unload ($W_{p,0}$ unchanged) and accurate Bauschinger reverse yield.
+  3. Ramberg-Osgood `Flow::Table` discretization ($N \ge 50$ log-spaced points starting at $0.50\,\sigma_0$): $W_{p,0}$ error `< 0.05%` vs. analytical EPRI NP-1931 integral.
 
-### Step 2.2 — Patch 2 (Nonlinear Step-0 `initial_stress` & $\varepsilon^0$) & Gate `BM-00h`
+### Step 2.2 — Patch 2 (Nonlinear Step-0 `InitialFields` & $\varepsilon^0$) & Gate `BM-00h`
 
-- **Layer 1A Patch (`crates/fem/src/finite.rs`, `crates/fem/src/hybrid.rs`, `crates/solver/src/nonlinear.rs`):**
-  - Wire Step-0 self-equilibrating initial stress $\sigma_{ij}^0$ and incompatible eigenstrain $\varepsilon_{ij}^0$ into `Solid::nonlinear()`, `hybrid.rs`, and `Solid::finite_strain` so residual fields equilibrate under $F_{\text{ext}} = 0$ prior to Step-1 mechanical loads.
+- **Layer 1A Patch (`crates/fem/src/initial.rs`, `element.rs`, `hybrid.rs`, `elastoplastic.rs`, `constitutive.rs`, `finite.rs`, `crates/solver/src/system.rs`, `nonlinear.rs`):**
+  - Wire Step-0 self-equilibrating initial stress $\sigma_{ij}^0$ (via `model.initial_fields()` or per-GP `InitialFields`) and read-only incompatible eigenstrain $\varepsilon_{ij}^0$ into `solve_nonlinear_with`, `Formulation::Hybrid`, `StVenantKirchhoff` ($F S^0 F^T$ push-forward with $+ S^0 : E_{\text{GL}}$ consistency), and finite-strain isotropic J2 (`seed_finite_isotropic` + unscaled $\ln J + p^0/K$) with uncancelled element-nodal $\ell_\infty$ residual normalization (`History.step0`).
 - **Gate (`bm00h.rs`):**
   1. Shifted-Legendre self-equilibrated plate ($W_{\text{plate}} = 100\text{ mm}, H = 200\text{ mm}, t = 20\text{ mm}, \sigma_y = 355\text{ MPa}$) in both standard and `hybrid.rs` formulations:
      - Elastic ($\sigma_0 = 200\text{ MPa}$): `||R|| / ||F_int|| < 1e-10`, `||u|| < 1e-12` in 1 iteration.
      - Over-yield relaxation ($\sigma_0 = 450\text{ MPa}$): `||R|| / ||F_int|| < 1e-10` in `<= 6` NR iterations.
   2. Autofrettage thick-walled cylinder unload and Step-0 re-import: stress shift `< 0.5%` (Lei, O'Dowd & Webster, 2000).
 
-### Step 2.3 — Patch 3 (`GaussPointSnapshot` Trait) & Gate `BM-00i`
+### Step 2.3 — Patch 3 (`GaussPointSnapshot` Trait & `solve_nonlinear_with`) & Gate `BM-00i`
 
-- **Layer 1A Patch (`crates/fem`):**
-  - Add a read-only `GaussPointSnapshot` post-processing trait exposing converged per-Gauss-point fields $(F, \sigma, W_{\text{mech}}, \varepsilon^{\text{th}}, \varepsilon^0, u)$ in FieldCraft's canonical Voigt order `(xx, yy, zz, xy, xz, yz)`.
-  - Provide a deterministic helper computing non-symmetric first Piola-Kirchhoff stress $P = \det(F)\,\sigma\,F^{-T}$.
+- **Layer 1A Patch (`crates/fem/src/snapshot.rs`, `element.rs`, `finite.rs`, `crates/solver/src/nonlinear.rs`):**
+  - Add a lazy, read-only `GaussPointSnapshot` post-processing trait and `StepObserver` callback on `NonlinearOptions<'a>` / `solve_nonlinear_with` exposing converged per-Gauss-point fields $(F, \sigma, W_{e,0}, W_{p,0}, \bar{\varepsilon}_p, \varepsilon^{\text{th}}, \varepsilon^0, u)$ in FieldCraft's canonical Voigt order `(xx, yy, zz, xy, xz, yz)`.
+  - Provide deterministic `pk1_stress(f, sigma)` computing non-symmetric first Piola-Kirchhoff stress $P = \det(F)\,\sigma\,F^{-T}$.
 - **Gate (`bm00i.rs`):**
   1. Non-coaxial finite deformation $F_0$ followed by $60^\circ$ rigid-body rotation $Q$:
      - Scalar objectivity: $|J_1 - J_0| < 10^{-12}$, $|W_{\text{mech},1} - W_{\text{mech},0}| < 10^{-12}$.
@@ -162,9 +162,9 @@ cargo test -p fieldcraft-fem -p fieldcraft-solver --lib --release --message-form
 
 Do not scaffold `crates/fracture_engine` until every item below is checked off:
 
-- [ ] `cargo test --test layer1a_reuse_gate --message-format=short` passes all Tier 1 gates (`BM-00a`–`BM-00i`) in `< 30 s`.
-- [ ] `cargo test --test layer1a_reuse_gate bm00f --release -- --ignored --message-format=short` passes 50k/100k DOF RSS and NR iteration budgets.
-- [ ] `cargo test -p fieldcraft-fem -p fieldcraft-solver --lib --release --message-format=short` in `../fieldcraft-layer1a` passes with zero regressions.
-- [ ] `feat/layer1a-fracture-patches` contains exactly 3 clean, atomic commits (Patch 1 `W_mech`, Patch 2 Step-0 `initial_stress`/$\varepsilon^0$, Patch 3 `GaussPointSnapshot`) with zero edits to GUI/WASM crates.
-- [ ] Zero `DOC-06` tolerances loosened; all physical/formulation bounds documented inline.
-- [ ] Ready to scaffold `crates/fracture_engine` and begin Phase 1 with **`BM-01a` (analytical Williams snapshot injection)** via `GaussPointSnapshot`.
+- [x] `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` passes all Tier 1 gates (`BM-00a`–`BM-00i`) in `< 30 s`.
+- [x] `cargo test --locked --test layer1a_reuse_gate bm00f --release -- --ignored --message-format=short` passes 50k/100k DOF RSS and NR iteration budgets.
+- [x] `cargo test -p fieldcraft-fem -p fieldcraft-solver --release --message-format=short` in `../fieldcraft-layer1a` passes with zero regressions.
+- [x] `feat/layer1a-fracture-patches` contains exactly 3 clean, atomic commits (Patch 1 `W_mech,0`, Patch 2 Step-0 `InitialFields`/$\varepsilon^0$, Patch 3 `GaussPointSnapshot`) with zero edits to GUI/WASM crates.
+- [x] Zero `DOC-06` tolerances loosened; all physical/formulation bounds documented inline.
+- [x] Ready to scaffold `crates/fracture_engine` and begin Phase 1 with **`BM-01a` (analytical Williams snapshot injection)** via `GaussPointSnapshot`.

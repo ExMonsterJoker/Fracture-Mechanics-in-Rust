@@ -9,6 +9,6 @@ name = "layer1a_reuse_gate"
 path = "test/layer1a_reuse_gate/main.rs"
 
 [dependencies]
-fem = { package = "fieldcraft-fem", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
-solver = { package = "fieldcraft-solver", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
-model = { package = "fieldcraft-model", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "eeea6683" }
+fem = { package = "fieldcraft-fem", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+solver = { package = "fieldcraft-solver", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+model = { package = "fieldcraft-model", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }

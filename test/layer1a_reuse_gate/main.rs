@@ -12,3 +12,6 @@ mod bm00c;
 mod bm00d;
 mod bm00e;
 mod bm00f;
+mod bm00g;
+mod bm00h;
+mod bm00i;

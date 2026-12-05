@@ -42,7 +42,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "fieldcraft-fem"
 version = "0.9.1"
-source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=eeea6683#eeea668366af02ecd216ef08ffe54f377bccc985"
+source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=326ec9a6#326ec9a67c64efd68bd8700cd3fddab7bd8f16da"
 dependencies = [
  "fieldcraft-model",
  "libm",
@@ -53,7 +53,7 @@ dependencies = [
 [[package]]
 name = "fieldcraft-model"
 version = "0.9.1"
-source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=eeea6683#eeea668366af02ecd216ef08ffe54f377bccc985"
+source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=326ec9a6#326ec9a67c64efd68bd8700cd3fddab7bd8f16da"
 dependencies = [
  "libm",
  "serde",
@@ -64,7 +64,7 @@ dependencies = [
 [[package]]
 name = "fieldcraft-parallel"
 version = "0.9.1"
-source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=eeea6683#eeea668366af02ecd216ef08ffe54f377bccc985"
+source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=326ec9a6#326ec9a67c64efd68bd8700cd3fddab7bd8f16da"
 dependencies = [
  "rayon",
 ]
@@ -72,7 +72,7 @@ dependencies = [
 [[package]]
 name = "fieldcraft-solver"
 version = "0.9.1"
-source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=eeea6683#eeea668366af02ecd216ef08ffe54f377bccc985"
+source = "git+https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git?rev=326ec9a6#326ec9a67c64efd68bd8700cd3fddab7bd8f16da"
 dependencies = [
  "fieldcraft-fem",
  "fieldcraft-model",
