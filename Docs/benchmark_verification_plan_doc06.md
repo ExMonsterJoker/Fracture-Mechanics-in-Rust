@@ -10,7 +10,7 @@
 | **Detailed Benchmark Tables & Oracles** | [Phase 1A_1B Verification Benchmarks.md](./Phase%201A_1B%20Verification%20Benchmarks.md) |
 | **API 579 Part 9 Reference** | [api579_part9_level3_ref.md](./Reference/api579_part9_level3_ref.md) |
 | **Verification Standard Basis** | ASME V&V 10 / ASME V&V 10.1-2012 (Section 4: Code & Calculation Verification; Section 5 Physical Validation explicitly excluded from DOC-06 scope) |
-| **Native Rust FEA Baseline** | [ExMonsterJoker/fieldcraft-WARP3D](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) (Phase 0 baseline: branch `develop`, commit `eeea6683`) |
+| **Native Rust FEA Baseline** | [ExMonsterJoker/fieldcraft-WARP3D](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) (Phase 0 Stage 1 baseline: `develop` `eeea6683`; Stage 2 verified pin: `feat/layer1a-fracture-patches` `326ec9a6`) |
 | **Reference Fortran Solver** | [ExMonsterJoker/warp3d](https://github.com/ExMonsterJoker/warp3d) (branch `master`, commit `25eaddd`) |
 | **Target Port Repository** | [ExMonsterJoker/Fracture-Mechanics-in-Rust](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust) |
 
@@ -95,6 +95,13 @@ These tables are the **authoritative specification** of benchmark phase assignme
 | **BM-00g** | Phase 0 (**Patch 1**) | `fem::plasticity::{PointState, Flow::Table}`, `fem::elastoplastic` stress-work $W_{\text{mech}}$ history | Simo (1992); Miehe et al. (2002); Kumar, German & Shih (1981, EPRI NP-1931) | Monotonic coaxial $W_e, W_p, W_{\text{tot}}$; cyclic unload recovery $\Delta W_{\text{mech}} = -W_e$ preserving $W_p$; Bauschinger reverse yield; Ramberg-Osgood `Flow::Table` ($N \ge 50$ log-spaced from $0.50\,\sigma_0$) | $W_e, W_p, W_{\text{tot}}$ exact `< 1e-9`; `Flow::Table` ($N \ge 50$) $W_p$ error `< 0.05%` |
 | **BM-00h** | Phase 0 (**Patch 2**) | `fem::finite::Solid::nonlinear`, `fem::hybrid` (internal `hybrid.rs`), `fem::finite::Solid::finite_strain` Step-0 $\sigma^0, \varepsilon^0$ | Analytical Mises autofrettage cylinder; Lei, O'Dowd & Webster (2000) | Uncracked plate shifted-Legendre self-equilibrated Step-0 residual (elastic $\sigma_0 < \sigma_y$ and over-yield relaxation $\sigma_0 > \sigma_y$ in standard + `hybrid.rs`); autofrettage unload/re-import Step-0 equilibrium | Step-0 `||R|| / ||F_int|| < 1e-10`; elastic `||u|| < 1e-12` in 1 iter; over-yield relaxation `<= 6` NR iters; autofrettage re-import stress shift `< 0.5%` |
 | **BM-00i** | Phase 0 (**Patch 3**) | Read-only `GaussPointSnapshot` trait $(F, \sigma, W_{\text{mech}}, \varepsilon^{\text{th}}, \varepsilon^0, u)$ & PK1 $P = \det(F)\,\sigma\,F^{-T}$ | Moran & Shih (1987); MacNeal & Harder (1985) Twisted Beam; FieldCraft Issue #90 Voigt order | Scalar ($J, W_{\text{mech}}$) & tensor ($\sigma, P$) $60^\circ$ rotation objectivity; PK1 non-symmetry ($P_{12} \ne P_{21}$); 3D Voigt shear ordering `(xx, yy, zz, xy, xz, yz)` | Scalar objectivity `< 1e-12`; tensor objectivity `< 1e-10`; exact $P_{12} \ne P_{21}$ within `< 1e-10`; twisted beam `< 1.0%` & tri-shear cube exact `< 1e-12` |
+
+> **Phase 0 Gate Closeout Status (`Fracture-Mechanics-in-Rust` `d9df3d4` / `fieldcraft-WARP3D` `326ec9a6`):**
+> - **Tier 1 (`BM-00a`–`BM-00i`):** **PASS** — `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` (`24 passed, 0 failed, 1 ignored` in `2.46s`; zero `DOC-06` tolerances loosened).
+> - **Upstream Layer 1A Regressions & Lints (`3bfe1cbe`, `7d95f68b`, `326ec9a6`):** **PASS** — `cargo test -p fieldcraft-fem -p fieldcraft-solver --release` and `cargo clippy -p fieldcraft-fem -p fieldcraft-solver --all-targets -- -D warnings` (0 regressions, 0 warnings, 0 diffs in `crates/model` or GUI/WASM crates).
+> - **Recorded `BM-00f` Linux `VmHWM` Release Profile (`--release -- --ignored`, WSL 2):**
+>   - `50k_DOF` (`41,127` DOFs): `22.68s`, `VmHWM = 1.06 GiB` (`<= 4.0 GiB` cap), `<= 1` NR iter/step.
+>   - `100k_DOF` (`77,487` DOFs): `48.10s`, `VmHWM = 1.98 GiB` (`<= 7.0 GiB` cap), `<= 1` NR iter/step.
 
 ### 2.2 Layer 1B Fracture Engine Matrix (`crates/fracture_engine`, Phases 1–3 & Phase 5)
 

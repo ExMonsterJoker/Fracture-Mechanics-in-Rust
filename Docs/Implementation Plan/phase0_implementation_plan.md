@@ -5,7 +5,7 @@
 | Field | Detail / Reference |
 | :--- | :--- |
 | **Target Repository** | `ExMonsterJoker/Fracture-Mechanics-in-Rust` (`Docs/phase0_implementation_plan.md`) |
-| **Layer 1A Kernel Baseline** | `ExMonsterJoker/fieldcraft-WARP3D` (`develop` commit `eeea6683`; Stage 2 worktree: `../fieldcraft-layer1a`, branch `feat/layer1a-fracture-patches`) |
+| **Layer 1A Kernel Baseline** | `ExMonsterJoker/fieldcraft-WARP3D` (Stage 1: `develop` `eeea6683`; Stage 2 verified pin: `feat/layer1a-fracture-patches` `326ec9a6`, Phase 0 gate commit `d9df3d4`) |
 | **Governing Specifications** | `Docs/Doc01_ffs_level3_warp3d_to_rust_spec.md` (`DOC-01`), `Docs/gap_analysis_doc02.md` (`DOC-02`), `Docs/benchmark_verification_plan_doc06.md` (`DOC-06 Rev 4`), `Docs/designs/phase0_layer1a_reuse_gate.md` |
 | **Detailed Benchmark Tables** | `Docs/Phase 1A_1B Verification Benchmarks.md` |
 | **Test Harness Entry Point** | `test/layer1a_reuse_gate/main.rs` (`cargo test --test layer1a_reuse_gate`) |
@@ -162,9 +162,9 @@ cargo test -p fieldcraft-fem -p fieldcraft-solver --release --message-format=sho
 
 Do not scaffold `crates/fracture_engine` until every item below is checked off:
 
-- [x] `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` passes all Tier 1 gates (`BM-00a`–`BM-00i`) in `< 30 s`.
-- [x] `cargo test --locked --test layer1a_reuse_gate bm00f --release -- --ignored --message-format=short` passes 50k/100k DOF RSS and NR iteration budgets.
-- [x] `cargo test -p fieldcraft-fem -p fieldcraft-solver --release --message-format=short` in `../fieldcraft-layer1a` passes with zero regressions.
-- [x] `feat/layer1a-fracture-patches` contains exactly 3 clean, atomic commits (Patch 1 `W_mech,0`, Patch 2 Step-0 `InitialFields`/$\varepsilon^0$, Patch 3 `GaussPointSnapshot`) with zero edits to GUI/WASM crates.
+- [x] `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` passes all Tier 1 gates (`BM-00a`–`BM-00i`) in `< 30 s` (`24 passed, 0 failed, 1 ignored` in `2.46s` at `d9df3d4` / `326ec9a6`).
+- [x] `cargo test --locked --test layer1a_reuse_gate bm00f --release -- --ignored --message-format=short` passes 50k/100k DOF RSS and NR iteration budgets (`50k_DOF`: `1.06 GiB VmHWM`, `22.68s`; `100k_DOF`: `1.98 GiB VmHWM`, `48.10s`; `<= 1` NR iter/step).
+- [x] `cargo test -p fieldcraft-fem -p fieldcraft-solver --release --message-format=short` in `../fieldcraft-layer1a` passes with zero regressions (and `cargo clippy --all-targets -- -D warnings` reports 0 warnings).
+- [x] `feat/layer1a-fracture-patches` contains exactly 3 clean, atomic commits (`3bfe1cbe` Patch 1 `W_mech,0`, `7d95f68b` Patch 2 Step-0 `InitialFields`/$\varepsilon^0$, `326ec9a6` Patch 3 `GaussPointSnapshot`) with zero edits to `crates/model` or GUI/WASM crates.
 - [x] Zero `DOC-06` tolerances loosened; all physical/formulation bounds documented inline.
 - [x] Ready to scaffold `crates/fracture_engine` and begin Phase 1 with **`BM-01a` (analytical Williams snapshot injection)** via `GaussPointSnapshot`.
