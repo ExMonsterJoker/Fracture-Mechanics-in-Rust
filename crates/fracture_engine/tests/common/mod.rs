@@ -322,3 +322,124 @@ pub fn load_json_verified<T: DeserializeOwned>(
 
 /// Helper to create a `File` for test-only temporary artifacts.
 pub fn _touch_unused(_f: File) {}
+
+/// Neutral `.json.gz` crack-mesh fixture schema (`test/fixtures/meshes/*.json.gz`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrackMeshFixture {
+    pub schema_version: u32,
+    pub name: String,
+    pub description: String,
+    pub geometry: BTreeMap<String, f64>,
+    pub closed_loop: bool,
+    pub n_rings: usize,
+    pub ring_outer_radii: Vec<f64>,
+    pub nodes: Vec<[f64; 3]>,
+    pub elements: Vec<[u32; 20]>,
+    pub front_nodes: Vec<u32>,
+    pub node_sets: BTreeMap<String, Vec<u32>>,
+    pub face_sets: BTreeMap<String, Vec<(u32, u8)>>,
+}
+
+impl CrackMeshFixture {
+    /// Convert this fixture into a `fieldcraft_model::Model` with `"all"` set and `"solid"` section.
+    pub fn to_model(&self, mat: Material) -> Model {
+        let mut m = Model::default();
+        for (i, &xyz) in self.nodes.iter().enumerate() {
+            let _ = m.set_node((i + 1) as u32, xyz);
+        }
+        let mut all_elems = Vec::with_capacity(self.elements.len());
+        for (i, conn) in self.elements.iter().enumerate() {
+            let lbl = (i + 1) as u32;
+            let _ = m.set_element(lbl, ElementKind::Hex20, conn.to_vec());
+            all_elems.push(lbl);
+        }
+        let _ = m.add_set("all", Set { elements: all_elems, ..Set::default() });
+        for (name, nodes) in &self.node_sets {
+            let _ = m.add_set(name, Set { nodes: nodes.clone(), ..Set::default() });
+        }
+        for (name, faces) in &self.face_sets {
+            let ef: Vec<model::ElementFace> = faces
+                .iter()
+                .map(|&(element, face)| model::ElementFace { element, face })
+                .collect();
+            if m.set(name).is_some() {
+                let mut existing = m.set(name).cloned().unwrap_or_default();
+                existing.faces = ef;
+                let _ = m.replace_set(name, existing);
+            } else {
+                let _ = m.add_set(name, Set { faces: ef, ..Set::default() });
+            }
+        }
+        let _ = m.add_material("Mat", mat);
+        let _ = m.add_section(
+            "solid",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: model::Formulation::default(),
+                reference_point: None,
+            },
+        );
+        m
+    }
+
+    /// Verify `det(J) > 0` at all 27 `Rule::Hex(3)` Gauss points on every Hex20 element.
+    pub fn verify_positive_jacobians(&self) -> Result<(), String> {
+        let pts = fem::quadrature::Rule::Hex(3).points();
+        for (e_idx, conn) in self.elements.iter().enumerate() {
+            let mut xyz = [[0.0_f64; 3]; 20];
+            for (a, &nid) in conn.iter().enumerate() {
+                xyz[a] = *self
+                    .nodes
+                    .get((nid as usize).saturating_sub(1))
+                    .ok_or_else(|| format!("element {} references missing node {nid}", e_idx + 1))?;
+            }
+            for (gp_idx, pt) in pts.iter().enumerate() {
+                let sh = fem::shape::hex20(pt.xi);
+                let mut jac = [[0.0_f64; 3]; 3];
+                for (a, &dn) in sh.derivatives().iter().enumerate() {
+                    for k in 0..3 {
+                        for m in 0..3 {
+                            jac[k][m] += xyz[a][k] * dn[m];
+                        }
+                    }
+                }
+                let det_j = jac[0][0] * (jac[1][1] * jac[2][2] - jac[1][2] * jac[2][1])
+                    - jac[0][1] * (jac[1][0] * jac[2][2] - jac[1][2] * jac[2][0])
+                    + jac[0][2] * (jac[1][0] * jac[2][1] - jac[1][1] * jac[2][0]);
+                if !det_j.is_finite() || det_j <= 0.0 {
+                    return Err(format!(
+                        "element {} GP {gp_idx} has non-positive det(J) = {det_j}",
+                        e_idx + 1
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Per-station golden record from WARP3D 18.5.0.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Warp3dStationGolden {
+    pub station_index: usize,
+    pub phi_deg: f64,
+    pub ring_j: BTreeMap<usize, f64>,
+    pub j_avg: f64,
+    pub k_i: f64,
+}
+
+/// WARP3D 18.5.0 golden output fixture (`test/fixtures/warp3d_golden/*.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Warp3dGoldenFixture {
+    pub schema_version: u32,
+    pub warp3d_version: String,
+    pub mesh_fixture: String,
+    pub mesh_sha256: String,
+    pub young: f64,
+    pub poisson: f64,
+    pub sigma_0: f64,
+    pub rings: Vec<usize>,
+    pub stations: Vec<Warp3dStationGolden>,
+}

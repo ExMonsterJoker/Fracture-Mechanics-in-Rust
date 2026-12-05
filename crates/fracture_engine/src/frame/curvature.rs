@@ -61,7 +61,13 @@ pub fn fit_station_curvature(
     }
 
     let fit = match mode {
-        CurvatureMode::Circular => fit_circle(local_xz[0], local_xz[1], local_xz[2]),
+        CurvatureMode::Circular => {
+            if local_xz.len() >= 5 {
+                fit_circle(local_xz[1], local_xz[2], local_xz[3])
+            } else {
+                fit_circle(local_xz[0], local_xz[1], local_xz[2])
+            }
+        }
         CurvatureMode::Auto => {
             if local_xz.len() >= 5 {
                 fit_quartic(&local_xz[..5])
@@ -278,5 +284,16 @@ mod tests {
             CurvatureMode::Auto,
         );
         assert_eq!(straight, CurvatureFit::Straight);
+
+        // 5-point slice where inner 3 points lie on R=100 circle, outer 2 are perturbed.
+        let five_pts = [
+            [-5.0, -20.0],
+            [r * ((-0.1_f64).cos() - 1.0), r * (-0.1_f64).sin()],
+            [0.0, 0.0],
+            [r * ((0.1_f64).cos() - 1.0), r * (0.1_f64).sin()],
+            [-5.0, 20.0],
+        ];
+        let fit5 = fit_station_curvature(&five_pts, 10.0, CurvatureMode::Circular);
+        assert!((fit5.kappa() - 1.0 / r).abs() < 1e-12);
     }
 }

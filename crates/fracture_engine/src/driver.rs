@@ -232,8 +232,14 @@ impl PreparedDomain {
             QProfile::PointwiseStation {
                 style,
                 order,
-                include_midside_stations: _,
+                include_midside_stations,
             } => {
+                if include_midside_stations {
+                    return Err(FractureError::InvalidInput(
+                        "QProfile::PointwiseStation with include_midside_stations = true is not supported"
+                            .to_string(),
+                    ));
+                }
                 let corners = front.corner_indices();
                 let n_corners = corners.len();
                 let target_corners: Vec<usize> = match style {
@@ -643,6 +649,23 @@ mod tests {
             Err(FractureError::UnsupportedFiniteStrainCombination(
                 FiniteStrainConflict::InitialStateJ7J8
             ))
+        ));
+
+        let mut cfg_mid = DomainConfig {
+            front_nodes: vec![1, 2],
+            front_order: FrontOrder::Linear,
+            max_ring: 2,
+            summary_ring_range: (1, 2),
+            ..DomainConfig::default()
+        };
+        cfg_mid.q_profile = QProfile::PointwiseStation {
+            style: PointwiseStyle::Auto,
+            order: FrontQOrder::Linear,
+            include_midside_stations: true,
+        };
+        assert!(matches!(
+            PreparedDomain::new(&ctx_ok, cfg_mid),
+            Err(FractureError::InvalidInput(_))
         ));
     }
 }

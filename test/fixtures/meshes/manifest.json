@@ -1,5 +1,108 @@
 {
   "schema_version": 1,
   "max_total_bytes": 26214400,
-  "entries": []
+  "entries": [
+    {
+      "name": "bm01b_penny",
+      "path": "bm01b_penny.json.gz",
+      "sha256": "4179de6849a87135d3234b9d5a0b3a6df4202c5e6ef8cc698578f537b9590b3b",
+      "bytes": 340108
+    },
+    {
+      "name": "bm01b_penny_k1",
+      "path": "bm01b_penny_k1.json.gz",
+      "sha256": "8bd90d28054ee85c90b9a810cc64637933cee20de05d5ecdb54431d18d24db24",
+      "bytes": 19392
+    },
+    {
+      "name": "bm01b_penny_k2",
+      "path": "bm01b_penny_k2.json.gz",
+      "sha256": "31d64fd018d94ce0c50ac2e44469ae36cd7cdb7994aae053b450b9e947d9f998",
+      "bytes": 197173
+    },
+    {
+      "name": "bm01b_penny_k3",
+      "path": "bm01b_penny_k3.json.gz",
+      "sha256": "b5d547ff084e72d9ddf16abb55cf28882734891faca265910e0ef259a9a949c2",
+      "bytes": 669959
+    },
+    {
+      "name": "bm01b_ellip_ac05",
+      "path": "bm01b_ellip_ac05.json.gz",
+      "sha256": "80886d77505a7141b05b60c7b285ab7a20c813248efba74bf1e0aaecb58ca6f4",
+      "bytes": 478635
+    },
+    {
+      "name": "bm01b_ellip_ac02",
+      "path": "bm01b_ellip_ac02.json.gz",
+      "sha256": "db5d0d810684ffae35861e65b5f2844844f2187387366b1ae8e6d300093a6e40",
+      "bytes": 759012
+    },
+    {
+      "name": "bm01_plate_at05_ac05_gci_k2",
+      "path": "bm01_plate_at05_ac05_gci_k2.json.gz",
+      "sha256": "965e9928417dd5d026e07ce87848b41ff5606bc142e3657de27c8abf169de6e2",
+      "bytes": 109264
+    },
+    {
+      "name": "bm01_plate_at05_ac05_gci_k3",
+      "path": "bm01_plate_at05_ac05_gci_k3.json.gz",
+      "sha256": "bb6dc6fe474acc7a00fc740000110bbbb6ae7e8720a509efbb95457cd7bddad0",
+      "bytes": 443915
+    },
+    {
+      "name": "bm01_plate_at05_ac05_gci_k4",
+      "path": "bm01_plate_at05_ac05_gci_k4.json.gz",
+      "sha256": "345fd4071cb47b1971adc7b9aa9fd1dab604a1575952fd9d2fc6e250925785a4",
+      "bytes": 1122187
+    },
+    {
+      "name": "bm01_plate_at02_ac02",
+      "path": "bm01_plate_at02_ac02.json.gz",
+      "sha256": "e4e00fcaa38a112609d6b70e5647094df4052ec538786d8d6e54c4eebc483d8c",
+      "bytes": 473747
+    },
+    {
+      "name": "bm01_plate_at02_ac05",
+      "path": "bm01_plate_at02_ac05.json.gz",
+      "sha256": "13fe3a0f2332b0763bd5b8edab310e52f72ecdf64d99f6149b24aa5e45a0f2ed",
+      "bytes": 286116
+    },
+    {
+      "name": "bm01_plate_at02_ac10",
+      "path": "bm01_plate_at02_ac10.json.gz",
+      "sha256": "e8c9e957642d8377ea7e2de29a8163a4ea8129fcdcecb5b223928ed3c56dc668",
+      "bytes": 284994
+    },
+    {
+      "name": "bm01_plate_at05_ac02",
+      "path": "bm01_plate_at05_ac02.json.gz",
+      "sha256": "84efb5b83e2f856099bd0a6c195439a93ab7641689375ecdc12bdd13c37f2600",
+      "bytes": 474764
+    },
+    {
+      "name": "bm01_plate_at05_ac10",
+      "path": "bm01_plate_at05_ac10.json.gz",
+      "sha256": "d2899f80f98c7961bb4c756a555b171b4533b4b5067752846aae03c1c0fa7395",
+      "bytes": 286054
+    },
+    {
+      "name": "bm01_plate_at08_ac02",
+      "path": "bm01_plate_at08_ac02.json.gz",
+      "sha256": "09baceda599b4949557e7c9abb6b9f010aed4cf59161d63d2035a8257b1b2f0f",
+      "bytes": 472343
+    },
+    {
+      "name": "bm01_plate_at08_ac05",
+      "path": "bm01_plate_at08_ac05.json.gz",
+      "sha256": "381f85c969691fd59218864294f9aaa2c538df4d859de6a36a546db3ffe238d0",
+      "bytes": 287735
+    },
+    {
+      "name": "bm01_plate_at08_ac10",
+      "path": "bm01_plate_at08_ac10.json.gz",
+      "sha256": "145a0e37e9262a8c0e89e41d633c8832dafbab2a641f53f6312dac1f5a870506",
+      "bytes": 287356
+    }
+  ]
 }

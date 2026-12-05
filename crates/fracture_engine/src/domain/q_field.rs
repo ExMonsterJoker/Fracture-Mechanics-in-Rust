@@ -83,23 +83,39 @@ pub fn element_q_values(
             }
         }
 
-        // Quarter-point detection (dielem_a.f::dieliq:1652-1724)
+        // Quarter-point detection (dielem_a.f::dieliq:1652-1724), curvature-invariant
+        // via radial edge-length fraction along each Hex20 edge.
         if is_ring1_front_elem {
-            let mut r_vals = Vec::with_capacity(n_nodes);
-            let mut r_max = 0.0_f64;
-            for xyz in elem_local_coords {
-                let r = (xyz[0] * xyz[0] + xyz[1] * xyz[1]).sqrt();
-                r_max = r_max.max(r);
-                r_vals.push(r);
-            }
-            if r_max > 0.0 {
-                for i in 8..20 {
-                    let snode = entry.nodes[i];
-                    if front.all_front_nodes.contains(&snode) {
+            for edge in ElementKind::Hex20.edges() {
+                let [a, b, mid] = **edge else { continue };
+                if front.all_front_nodes.contains(&entry.nodes[mid]) {
+                    continue;
+                }
+                if (q[mid] - 0.5).abs() >= 1.0e-5 {
+                    continue;
+                }
+                let (peak_corner, outer_corner) =
+                    if (q[a] - 1.0).abs() < 1.0e-12 && q[b].abs() < 1.0e-12 {
+                        (a, b)
+                    } else if (q[b] - 1.0).abs() < 1.0e-12 && q[a].abs() < 1.0e-12 {
+                        (b, a)
+                    } else {
                         continue;
-                    }
-                    if (q[i] - 0.5).abs() < 1.0e-5 && r_vals[i] < 0.4 * r_max {
-                        q[i] = 0.75;
+                    };
+                if !front.all_front_nodes.contains(&entry.nodes[peak_corner]) {
+                    continue;
+                }
+                let edge_len = dist3(
+                    elem_local_coords[outer_corner],
+                    elem_local_coords[peak_corner],
+                );
+                if edge_len > 1.0e-15 {
+                    let mid_dist = dist3(
+                        elem_local_coords[mid],
+                        elem_local_coords[peak_corner],
+                    );
+                    if mid_dist / edge_len < 0.4 {
+                        q[mid] = 0.75;
                     }
                 }
             }
@@ -107,6 +123,10 @@ pub fn element_q_values(
     }
 
     q
+}
+
+fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    fem::frame::norm(fem::frame::sub(a, b))
 }
 
 /// Compute `q` values at each node of `front.front_nodes` for `A_q` integration.
@@ -142,4 +162,82 @@ pub fn front_nodal_q_values(
     }
 
     q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::front::{DEFAULT_BOX_TOL_RELAT, FrontOrder, SymmetryPlane};
+    use crate::snapshot::context::FractureContext;
+    use fem::quadrature::Rule;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn quarter_point_edge_fraction_invariant_to_curved_offset() {
+        let mut ctx = FractureContext::default();
+        // Hex20 displaced by X_1 = -50.0 (simulating curved-front offset from station origin).
+        let dx = -50.0_f64;
+        let coords = [
+            [dx, 0.0, 0.0],
+            [dx + 1.0, 0.0, 0.0],
+            [dx + 1.0, 1.0, 0.0],
+            [dx, 1.0, 0.0],
+            [dx, 0.0, 1.0],
+            [dx + 1.0, 0.0, 1.0],
+            [dx + 1.0, 1.0, 1.0],
+            [dx, 1.0, 1.0],
+            // bottom edges (8..12): 0-1 (radial, quarter-point 0.25), 1-2, 2-3, 3-0 (radial, 0.50)
+            [dx + 0.25, 0.0, 0.0],
+            [dx + 1.0, 0.5, 0.0],
+            [dx + 0.5, 1.0, 0.0],
+            [dx, 0.5, 0.0],
+            // top edges (12..16): 4-5 (radial, quarter-point 0.25), 5-6, 6-7, 7-4 (radial, 0.50)
+            [dx + 0.25, 0.0, 1.0],
+            [dx + 1.0, 0.5, 1.0],
+            [dx + 0.5, 1.0, 1.0],
+            [dx, 0.5, 1.0],
+            // vertical edges (16..20): 0-4 (front), 1-5, 2-6, 3-7
+            [dx, 0.0, 0.5],
+            [dx + 1.0, 0.0, 0.5],
+            [dx + 1.0, 1.0, 0.5],
+            [dx, 1.0, 0.5],
+        ];
+        for (i, &xyz) in coords.iter().enumerate() {
+            ctx.nodes.insert((i + 1) as u32, xyz);
+        }
+        let entry = ElementEntry {
+            kind: ElementKind::Hex20,
+            nodes: (1..=20).collect(),
+            rule: Rule::Hex(3),
+            young: 200_000.0,
+            poisson: 0.3,
+        };
+        ctx.elements.insert(1, entry.clone());
+
+        let front = CrackFront::build(
+            &ctx,
+            vec![1, 17, 5],
+            false,
+            FrontOrder::Quadratic,
+            [0.0, 1.0, 0.0],
+            SymmetryPlane::None,
+            DEFAULT_BOX_TOL_RELAT,
+        )
+        .unwrap();
+
+        let ring_plan = RingPlan {
+            ring: 1,
+            elements: vec![1],
+            peak_nodes: BTreeSet::from([1, 5]),
+            zero_sheet_nodes: BTreeSet::new(),
+        };
+
+        let q = element_q_values(&entry, &coords, &ring_plan, &front, true, FrontQOrder::Linear);
+        // Edges 0-1 (idx 8) and 4-5 (idx 12) are quarter-point radial edges -> 0.75
+        assert!((q[8] - 0.75).abs() < 1e-12);
+        assert!((q[12] - 0.75).abs() < 1e-12);
+        // Edges 3-0 (idx 11) and 7-4 (idx 15) are midpoint radial edges -> 0.50
+        assert!((q[11] - 0.50).abs() < 1e-12);
+        assert!((q[15] - 0.50).abs() < 1e-12);
+    }
 }

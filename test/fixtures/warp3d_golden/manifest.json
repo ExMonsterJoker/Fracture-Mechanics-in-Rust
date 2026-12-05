@@ -1,4 +1,11 @@
 {
   "schema_version": 1,
-  "entries": []
+  "entries": [
+    {
+      "name": "bm01_plate_at05_ac05_tension",
+      "path": "bm01_plate_at05_ac05_tension.json",
+      "sha256": "4d251ad676c953ff476f0883fc694ebe568a4c0b58638503c9bff056eab217e8",
+      "bytes": 2792
+    }
+  ]
 }
