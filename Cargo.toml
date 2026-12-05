@@ -1,14 +1,29 @@
+[workspace]
+members = [".", "crates/fracture_engine"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+fem = { package = "fieldcraft-fem", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+solver = { package = "fieldcraft-solver", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+model = { package = "fieldcraft-model", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 [package]
 name = "fracture-mechanics-in-rust"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 
 [[test]]
 name = "layer1a_reuse_gate"
 path = "test/layer1a_reuse_gate/main.rs"
 
 [dependencies]
-fem = { package = "fieldcraft-fem", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
-solver = { package = "fieldcraft-solver", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
-model = { package = "fieldcraft-model", git = "https://github.com/ExMonsterJoker/fieldcraft-WARP3D.git", rev = "326ec9a6" }
+fem.workspace = true
+solver.workspace = true
+model.workspace = true
