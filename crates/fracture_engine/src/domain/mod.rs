@@ -1,1 +1,14 @@
 //! Topological ring expansion, `q`-fields, halo extrapolation, and domain `J`-integrals (Stage 1 & 3).
+
+pub mod extrap;
+pub mod j_integral;
+pub mod q_field;
+pub mod rings;
+
+pub use extrap::{
+    eval_element_scalar_dx1, eval_element_voigt6_dx1, extrapolate_scalar_halo,
+    extrapolate_voigt6_halo, hex8_extrap_matrix, hex20_ls_extrap_matrix,
+};
+pub use j_integral::evaluate_small_strain_j_mech_bar;
+pub use q_field::{FrontQOrder, PointwiseStyle, QProfile, element_q_values, front_nodal_q_values};
+pub use rings::{RingPlan, StationKind, expand_pointwise_rings, expand_uniform_rings};

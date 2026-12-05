@@ -26,6 +26,17 @@ pub mod result;
 pub mod driver;
 mod assemble;
 
+pub use driver::{DomainConfig, PreparedDomain, ResidualFormulation};
+pub use frame::{
+    AdvanceHint, CrackFront, CurvatureFit, CurvatureMode, DEFAULT_BOX_TOL_RELAT, FrontOrder,
+    LocalTriad, SymmetryPlane,
+};
+pub use domain::{FrontQOrder, PointwiseStyle, QProfile};
+pub use result::{
+    FractureStepResult, InteractionOutcome, InteractionRingTerms, InteractionStationResult,
+    KinematicsMode, PlaneConstraint, RESULT_SCHEMA_VERSION, RingJTerms, StationResult,
+    StepMetadata,
+};
 pub use snapshot::{
     AnalyticalSnapshot, CrackFaceLoad, CrackFaceTractionSet, DomainSubsetCache, ElementEntry,
     FaceTractionField, FieldCraftContext, FractureContext, InitialStateBaseline, LoadSchedule,
