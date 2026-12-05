@@ -173,7 +173,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn quarter_point_edge_fraction_invariant_to_curved_offset() {
+    fn quarter_point_edge_fraction_invariant_to_curved_offset() -> crate::Result<()> {
         let mut ctx = FractureContext::default();
         // Hex20 displaced by X_1 = -50.0 (simulating curved-front offset from station origin).
         let dx = -50.0_f64;
@@ -222,8 +222,7 @@ mod tests {
             [0.0, 1.0, 0.0],
             SymmetryPlane::None,
             DEFAULT_BOX_TOL_RELAT,
-        )
-        .unwrap();
+        )?;
 
         let ring_plan = RingPlan {
             ring: 1,
@@ -239,5 +238,6 @@ mod tests {
         // Edges 3-0 (idx 11) and 7-4 (idx 15) are midpoint radial edges -> 0.50
         assert!((q[11] - 0.50).abs() < 1e-12);
         assert!((q[15] - 0.50).abs() < 1e-12);
+        Ok(())
     }
 }

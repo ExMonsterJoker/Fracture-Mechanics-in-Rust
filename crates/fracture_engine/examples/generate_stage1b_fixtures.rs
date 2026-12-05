@@ -6,6 +6,8 @@
 //!   cargo run -p fracture_engine --release --example generate_stage1b_fixtures
 //!   cargo run -p fracture_engine --release --example generate_stage1b_fixtures -- --emit-warp3d-deck <dir>
 
+#![allow(clippy::needless_range_loop)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fs;
@@ -1744,7 +1746,7 @@ fn emit_warp3d_deck(fixture: &CrackMeshFixture, out_dir: &Path) -> Result<(), St
     );
     s.push_str("compute displacements for loading test step 1\n");
 
-    let n_corners = (fixture.front_nodes.len() + 1) / 2;
+    let n_corners = fixture.front_nodes.len().div_ceil(2);
     for c_idx in 0..n_corners {
         let f_idx = 2 * c_idx;
         let dom_name = format!("J{}", c_idx + 1);

@@ -273,11 +273,19 @@ fn check_plate_case(name: &str, s_t: f64, s_b: f64) {
     }
 }
 
-fn check_plate_warp3d_golden(mesh_name: &str, golden_name: &str, s_t: f64, s_b: f64) {
+fn check_plate_warp3d_golden(
+    mesh_name: &str,
+    golden_name: &str,
+    s_t: f64,
+    s_b: f64,
+    check_nr81_phi90: bool,
+) {
     let fix: CrackMeshFixture = load_gzip_json_verified(MANIFEST_MESHES, mesh_name).unwrap();
     let golden: Warp3dGoldenFixture = load_json_verified(MANIFEST_WARP3D, golden_name).unwrap();
     let a = fix.geometry["a"];
     let c = fix.geometry["c"];
+    let t = fix.geometry["t"];
+    let w = fix.geometry["width"];
     let r_box = fix.geometry["r_box"];
     assert!(
         r_box < a * a / c,
@@ -287,6 +295,8 @@ fn check_plate_warp3d_golden(mesh_name: &str, golden_name: &str, s_t: f64, s_b: 
 
     let res = solve_surface_crack(&fix, s_t, s_b, fix.n_rings, (2, fix.n_rings.min(5)));
     assert_eq!(res.stations.len(), golden.stations.len());
+    let at = a / t;
+    let ac = a / c;
 
     for (st, g) in res.stations.iter().zip(golden.stations.iter()) {
         if g.phi_deg < 5.0 - 1e-6 {
@@ -308,6 +318,31 @@ fn check_plate_warp3d_golden(mesh_name: &str, golden_name: &str, s_t: f64, s_b: 
             g.k_i,
             100.0 * rel_k
         );
+
+        if (g.phi_deg - 90.0).abs() < 0.5 {
+            if check_nr81_phi90 {
+                let k_nr81 = newman_raju_1981_ki(a, c, t, w, 0.5 * PI, s_t, s_b);
+                let err_nr81 = (st.k_j - k_nr81).abs() / k_nr81;
+                assert!(
+                    err_nr81 < 0.03,
+                    "{mesh_name} ({s_t}, {s_b}) phi=90 deg K_I={:.3} vs NR81={k_nr81:.3} (err={:.2}% >= 3.0%)",
+                    st.k_j,
+                    100.0 * err_nr81
+                );
+            }
+            if s_b == 0.0
+                && let Some(ft90) = raju_newman_1979_ft90(ac, at)
+            {
+                let k_rn79 = raju_newman_1979_ki90(a, c, ft90, s_t);
+                let err_rn79 = (st.k_j - k_rn79).abs() / k_rn79;
+                assert!(
+                    err_rn79 < 0.015,
+                    "{mesh_name} phi=90 deg K_I={:.3} vs RN79={k_rn79:.3} (err={:.2}% >= 1.5%)",
+                    st.k_j,
+                    100.0 * err_rn79
+                );
+            }
+        }
     }
 }
 
@@ -319,17 +354,37 @@ fn bm01_core_tension_bending_and_raju_newman() {
         "bm01_plate_at05_ac05_bending",
         0.0,
         100.0,
+        false,
     );
-    check_plate_case("bm01_plate_at02_ac02", 100.0, 0.0);
-    check_plate_case("bm01_plate_at02_ac02", 0.0, 100.0);
+    check_plate_warp3d_golden(
+        "bm01_plate_at02_ac02",
+        "bm01_plate_at02_ac02_tension",
+        100.0,
+        0.0,
+        true,
+    );
+    check_plate_warp3d_golden(
+        "bm01_plate_at02_ac02",
+        "bm01_plate_at02_ac02_bending",
+        0.0,
+        100.0,
+        true,
+    );
     check_plate_case("bm01_plate_at02_ac10", 100.0, 0.0);
-    check_plate_case("bm01_plate_at02_ac10", 0.0, 100.0);
+    check_plate_warp3d_golden(
+        "bm01_plate_at02_ac10",
+        "bm01_plate_at02_ac10_bending",
+        0.0,
+        100.0,
+        true,
+    );
     check_plate_case("bm01_plate_at08_ac02", 100.0, 0.0);
     check_plate_warp3d_golden(
         "bm01_plate_at08_ac02",
         "bm01_plate_at08_ac02_bending",
         100.0,
         100.0,
+        false,
     );
     check_plate_case("bm01_plate_at08_ac10", 100.0, 0.0);
     check_plate_warp3d_golden(
@@ -337,6 +392,7 @@ fn bm01_core_tension_bending_and_raju_newman() {
         "bm01_plate_at08_ac10_bending",
         100.0,
         100.0,
+        false,
     );
 }
 
@@ -347,12 +403,14 @@ fn bm01_warp3d_golden_parity() {
         "bm01_plate_at05_ac05_tension",
         100.0,
         0.0,
+        true,
     );
     check_plate_warp3d_golden(
         "bm01_plate_at05_ac05_gci_k2",
         "bm01_plate_at05_ac05_bending",
         0.0,
         100.0,
+        false,
     );
 }
 
@@ -409,12 +467,19 @@ fn bm01_three_grid_gci_at05_ac05() {
 fn bm01_full_parametric_matrix_tension_and_bending() {
     check_plate_case("bm01_plate_at02_ac05", 100.0, 0.0);
     check_plate_case("bm01_plate_at02_ac05", 0.0, 100.0);
-    check_plate_case("bm01_plate_at05_ac02", 100.0, 0.0);
+    check_plate_warp3d_golden(
+        "bm01_plate_at05_ac02",
+        "bm01_plate_at05_ac02_tension",
+        100.0,
+        0.0,
+        true,
+    );
     check_plate_warp3d_golden(
         "bm01_plate_at05_ac02",
         "bm01_plate_at05_ac02_bending",
         0.0,
         100.0,
+        false,
     );
     check_plate_case("bm01_plate_at05_ac10", 100.0, 0.0);
     check_plate_warp3d_golden(
@@ -422,12 +487,20 @@ fn bm01_full_parametric_matrix_tension_and_bending() {
         "bm01_plate_at05_ac10_bending",
         0.0,
         100.0,
+        false,
     );
-    check_plate_case("bm01_plate_at08_ac05", 100.0, 0.0);
+    check_plate_warp3d_golden(
+        "bm01_plate_at08_ac05",
+        "bm01_plate_at08_ac05_tension",
+        100.0,
+        0.0,
+        false,
+    );
     check_plate_warp3d_golden(
         "bm01_plate_at08_ac05",
         "bm01_plate_at08_ac05_bending",
         100.0,
         100.0,
+        false,
     );
 }

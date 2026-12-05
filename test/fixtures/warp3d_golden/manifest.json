@@ -2,10 +2,34 @@
   "schema_version": 1,
   "entries": [
     {
+      "name": "bm01_plate_at02_ac02_bending",
+      "path": "bm01_plate_at02_ac02_bending.json",
+      "sha256": "ce43ab495d875e376c6ff59f71a3245140ffb3f2eb9c2402519223cbb728366e",
+      "bytes": 7765
+    },
+    {
+      "name": "bm01_plate_at02_ac02_tension",
+      "path": "bm01_plate_at02_ac02_tension.json",
+      "sha256": "91f2741d5e567606126a2819b01951a19eb847ac6d6bb3c6d73cb1e96aa390f4",
+      "bytes": 7746
+    },
+    {
+      "name": "bm01_plate_at02_ac10_bending",
+      "path": "bm01_plate_at02_ac10_bending.json",
+      "sha256": "3473013a6af8526fda46b59ac3a3e6a78743df6479417f5d1e28d78c93237841",
+      "bytes": 4208
+    },
+    {
       "name": "bm01_plate_at05_ac02_bending",
       "path": "bm01_plate_at05_ac02_bending.json",
       "sha256": "33a54a1f7a121298670216aac933bda22521ec1011ca7781e8947ccba1ac3158",
       "bytes": 7743
+    },
+    {
+      "name": "bm01_plate_at05_ac02_tension",
+      "path": "bm01_plate_at05_ac02_tension.json",
+      "sha256": "5c72ad08ed30709ab79b65f70c35fcefe373444ba29277c790be9df1b813b834",
+      "bytes": 7626
     },
     {
       "name": "bm01_plate_at05_ac05_bending",
@@ -36,6 +60,12 @@
       "path": "bm01_plate_at08_ac05_bending.json",
       "sha256": "ea065c0b297431d96402d9533c827494a1329aa4ae249393293149ca21ce91ca",
       "bytes": 5247
+    },
+    {
+      "name": "bm01_plate_at08_ac05_tension",
+      "path": "bm01_plate_at08_ac05_tension.json",
+      "sha256": "21f91cf63a520f6cb2f9fed5692b1e9ca18a45fca83360a4070acbd9e4d1c3d4",
+      "bytes": 5251
     },
     {
       "name": "bm01_plate_at08_ac10_bending",

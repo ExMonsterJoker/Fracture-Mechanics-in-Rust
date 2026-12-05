@@ -299,14 +299,20 @@ fn verification_helpers_and_manifest_round_trip() {
     let spread = ring_spread_pct(&[9.9, 10.0, 10.1]).unwrap();
     assert!((spread - 2.0).abs() < 1e-12);
 
-    // Empty Stage 0 manifests parse cleanly
+    // Populated fixture manifests parse cleanly and respect the 25 MiB budget
     let meshes = load_manifest("test/fixtures/meshes/manifest.json").unwrap();
     assert_eq!(meshes.schema_version, 1);
-    assert!(meshes.entries.is_empty());
+    assert!(!meshes.entries.is_empty());
+    let total_mesh_bytes: u64 = meshes.entries.iter().filter_map(|e| e.bytes).sum();
+    let max_bytes = meshes.max_total_bytes.unwrap_or(26_214_400);
+    assert!(
+        total_mesh_bytes <= max_bytes,
+        "mesh fixtures {total_mesh_bytes} exceed max_total_bytes {max_bytes}"
+    );
 
     let goldens = load_manifest("test/fixtures/warp3d_golden/manifest.json").unwrap();
     assert_eq!(goldens.schema_version, 1);
-    assert!(goldens.entries.is_empty());
+    assert!(!goldens.entries.is_empty());
 
     // Gzip + SHA-256 verification round-trip
     let payload = br#"{"hello":"world"}"#;
