@@ -234,6 +234,7 @@ Because automatic 3D crack-tube mesh generation is out of scope per [DOC-02](./g
 - **Quantitative Pass Criteria:**
   - **Thermal Correction Impact:** Disabling $\bar{J}_{\text{therm}}$ must produce ring divergence `> 15%` across Rings 1–5. Enabling $\bar{J}_{\text{therm}}$ must restore Rings 2–5+ path-independence to `< 1.0%`.
   - **Analytical & Code Parity:** SECP normalized $Y_{\text{th}}$ (`+0.1008` at $a/W_{\text{spec}} = 0.1$, `+0.0392` at $0.2$) within `< 1.5%` of analytical weight-function $K_I$; total thermal $J(s)$ within `< 1.0%` vs. WARP3D.
+  - *Category 4 Scope Note (Stage 3A):* `Phase 1A_1B` `image48`/`image49` define $T(x) = -T_0(x/W_{\text{spec}} - 1/2)^2$ ($\sigma_{yy} = \frac{E\alpha T_0}{6(1-\nu)} P_2(2x/W_{\text{spec}} - 1)$, replacing the 4× larger paraphrase above); exact Wu & Carlsson (1991) Table 7.1 weight-function targets are $Y_{\text{th}} = +0.1326$ ($a/W = 0.1$), $+0.0950$ ($0.2$), and $+0.0665$ ($0.3$) (replacing transcribed `+0.1008, +0.0392`; `< 1.5%` / `< 1.0%` tolerances unchanged).
 
 ### 3.6 BM-05 & BM-05b: Self-Equilibrated Residual Stress & Non-Proportional EPFM
 
@@ -244,6 +245,7 @@ Because automatic 3D crack-tube mesh generation is out of scope per [DOC-02](./g
 - **Quantitative Pass Criteria:**
   - **BM-05 Step-0 Equilibrium:** Out-of-balance residual norm `||R|| / ||F_int|| < 1e-8` (or `||R|| / ||R_0|| < 1e-8` on Step 0 where $F_{\text{ext}} = 0$).
   - **BM-05 Accuracy & Spread:** Residual $K_{I,\text{res}}(\phi)$ and combined $J(s)$ within `< 1.5%` of analytical weight-function values, Gadallah et al. superposition ($\bar{J}_{\text{init}}$ vs. $\bar{J}_{\text{face}}$), and WARP3D; outer-ring spread `< 1.5%`.
+  - *Category 4 Scope Note (Stage 3A):* Exact Wu & Carlsson (1991) Table 7.1 SECP weight-function targets are $Y_{P_2} = 0.7955, 0.5700, 0.3992$ and $Y_{\cos} = 1.0856, 0.9517, 0.7300$ for $a/W_{\text{spec}} \in \{0.1, 0.2, 0.3\}$ (replacing transcribed `0.6051, 0.2353` and `1.0222, 0.7039, 0.2560`; `< 1.5%` / `< 2.0%` tolerances unchanged).
   - **BM-05b Non-Proportional Stability & Guard:** Omitting $\bar{J}_{\text{init}}$ diverges `> 30%`; Rings 2–6 spread of $J_{\text{mod}} = J_{\text{mech}} + J_{\text{init}}$ remains `< 2.0%` during active yielding; mechanical-only interaction-integral guard explicitly rejects or flags $I$-integral extraction on active residual/plastic steps.
 
 ### 3.7 BM-06, BM-06a & BM-06b: Small-Strain EPFM, Finite-Strain Blunting & Pressurized Shell EPFM

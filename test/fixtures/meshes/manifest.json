@@ -175,6 +175,12 @@
       "path": "bm03_plate_at04_ac04.json.gz",
       "sha256": "86cc6b152c436264b1f9b4cc6323d76caa821aae5fb6243b4b2b9b8fbb15b179",
       "bytes": 658190
+    },
+    {
+      "name": "bm04_cyl_circ_at025",
+      "path": "bm04_cyl_circ_at025.json.gz",
+      "sha256": "8ee73f5557823a03fe795ce95e8234182fe73953283c113a99f0bb8e72f0c08e",
+      "bytes": 116178
     }
   ]
 }

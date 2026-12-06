@@ -76,42 +76,104 @@
     {
       "name": "bm01b_penny_tilted45",
       "path": "bm01b_penny_tilted45.json",
-      "sha256": "a0369c3cb03e9bead05c4c8073fdb9a4d70daa84a8d59f5e1adb1385cd9a9cd8"
+      "sha256": "a0369c3cb03e9bead05c4c8073fdb9a4d70daa84a8d59f5e1adb1385cd9a9cd8",
+      "bytes": 909
     },
     {
       "name": "bm02_inclined_ellip45",
       "path": "bm02_inclined_ellip45.json",
-      "sha256": "b443e04c14198f47c01d39a52a52ff9dbe3eab66fe54b5d8cde70c2f7303642d"
+      "sha256": "b443e04c14198f47c01d39a52a52ff9dbe3eab66fe54b5d8cde70c2f7303642d",
+      "bytes": 748
     },
     {
       "name": "bm02_penny_face_press",
       "path": "bm02_penny_face_press.json",
-      "sha256": "6a9bf39c71168848b942037b0700e3c196ed190c54a83ad1d1a5448fc412e28e"
+      "sha256": "6a9bf39c71168848b942037b0700e3c196ed190c54a83ad1d1a5448fc412e28e",
+      "bytes": 568
     },
     {
       "name": "bm02_slanted_beta45",
       "path": "bm02_slanted_beta45.json",
-      "sha256": "5203af9b11d7dfb0be66d0895ff3774f0d42b79419f6c8a28bb6fada91b5b727"
+      "sha256": "5203af9b11d7dfb0be66d0895ff3774f0d42b79419f6c8a28bb6fada91b5b727",
+      "bytes": 527
     },
     {
       "name": "bm03_cyl_rt10_tension",
       "path": "bm03_cyl_rt10_tension.json",
-      "sha256": "331683aed415f5feb46f6f9dfbb04b7e9b9a7a0f806a4997457f325ecf7e45fa"
+      "sha256": "331683aed415f5feb46f6f9dfbb04b7e9b9a7a0f806a4997457f325ecf7e45fa",
+      "bytes": 542
     },
     {
       "name": "bm03_plate_at02_ac02_face_p0",
       "path": "bm03_plate_at02_ac02_face_p0.json",
-      "sha256": "de06f62ccf433e7b3fd04cd87efa0790cbb5bd2bd2da075e585f6fdfcca5aebc"
+      "sha256": "de06f62ccf433e7b3fd04cd87efa0790cbb5bd2bd2da075e585f6fdfcca5aebc",
+      "bytes": 769
     },
     {
       "name": "bm03_plate_at02_ac02_tension",
       "path": "bm03_plate_at02_ac02_tension.json",
-      "sha256": "c07bd1c8bdac6af0acd94d4125d8f7a11d36bd4326a4cd99a7ab92bf9b79d1e2"
+      "sha256": "c07bd1c8bdac6af0acd94d4125d8f7a11d36bd4326a4cd99a7ab92bf9b79d1e2",
+      "bytes": 771
     },
     {
       "name": "bm03_plate_at04_ac04_face_p0",
       "path": "bm03_plate_at04_ac04_face_p0.json",
-      "sha256": "397d38a17604a6f042767e662948ed8a17cf0e38ecf9e7f89eb517f91c8ef64c"
+      "sha256": "397d38a17604a6f042767e662948ed8a17cf0e38ecf9e7f89eb517f91c8ef64c",
+      "bytes": 978
+    },
+    {
+      "name": "bm04_cyl_circ_at025_thermal",
+      "path": "bm04_cyl_circ_at025_thermal.json",
+      "sha256": "3864869e8f76baf36034da4c49f873721c6f98281b5d085ffea9773e9a1f2641",
+      "bytes": 609
+    },
+    {
+      "name": "bm04_secp_aw01_thermal",
+      "path": "bm04_secp_aw01_thermal.json",
+      "sha256": "4bcc2c993f225f8d00d27aaf1ef798be8e6861e5f276fb5b3b99c6bdd4f36d6b",
+      "bytes": 595
+    },
+    {
+      "name": "bm04_secp_aw02_thermal",
+      "path": "bm04_secp_aw02_thermal.json",
+      "sha256": "dbd476133b69cec8d1755d0a0164d16f0113b796484f06922900e5f47d7aee40",
+      "bytes": 606
+    },
+    {
+      "name": "bm05_butt_weld_at02_ac02_p2",
+      "path": "bm05_butt_weld_at02_ac02_p2.json",
+      "sha256": "ee85b2c1f02419dd5e95d66649e2360a57c35a61e73c111c1f043fc2fdaa5045",
+      "bytes": 909
+    },
+    {
+      "name": "bm05_secp_aw01_cos",
+      "path": "bm05_secp_aw01_cos.json",
+      "sha256": "df8f12d9b212af7c3caf9f8ad6e71b6b22f9372e40ca40f67a23af558ff9b3a6",
+      "bytes": 605
+    },
+    {
+      "name": "bm05_secp_aw01_p2",
+      "path": "bm05_secp_aw01_p2.json",
+      "sha256": "8a91c247468ebefd7b7c759ca82c30828e427c5d0df0fdbe7b11e582c37fa6e0",
+      "bytes": 599
+    },
+    {
+      "name": "bm05_secp_aw02_cos",
+      "path": "bm05_secp_aw02_cos.json",
+      "sha256": "48b5b85f5749f01a3121de6839479482a755f3b485c8ed33abdc52ff9c3aa16c",
+      "bytes": 594
+    },
+    {
+      "name": "bm05_secp_aw02_p2",
+      "path": "bm05_secp_aw02_p2.json",
+      "sha256": "cecd129ca6bbd052ef0c6e13f88579968a2ad7e2eac56220bdf7ef74b8451d3f",
+      "bytes": 601
+    },
+    {
+      "name": "bm05_secp_aw03_cos",
+      "path": "bm05_secp_aw03_cos.json",
+      "sha256": "dd7b34275869d06355524e02c61b112337bdbc06379286ed0ad7260e126e3fcb",
+      "bytes": 594
     }
   ]
 }
