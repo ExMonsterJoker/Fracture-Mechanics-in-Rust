@@ -14,8 +14,9 @@ use std::f64::consts::PI;
 use fem::snapshot::GaussPointSnapshot;
 use fracture_engine::{
     AdvanceHint, CurvatureMode, DEFAULT_BOX_TOL_RELAT, DomainConfig, FieldCraftContext,
-    FractureStepResult, FrontOrder, FrontQOrder, KinematicsMode, PlaneConstraint, PointwiseStyle,
-    PreparedDomain, QProfile, ResidualFormulation, StepMetadata, SymmetryPlane,
+    FractureStepResult, FrontOrder, FrontQOrder, InteractionOutcome, KinematicsMode,
+    PlaneConstraint, PointwiseStyle, PreparedDomain, QProfile, ResidualFormulation, StepMetadata,
+    SymmetryPlane,
 };
 use model::{
     BoundaryCondition, Elastic, Material, NonlinearStatic, Procedure, Step, Symmetry, Target,
@@ -85,22 +86,41 @@ fn solve_embedded_crack(
         },
     )
     .unwrap();
-    m.add_boundary_condition(
-        "fix_ux",
-        BoundaryCondition::Displacement {
-            target: Target::Set("fix_ux_nodes".into()),
-            values: [Some(0.0), None, None, None, None, None],
-        },
-    )
-    .unwrap();
-    m.add_boundary_condition(
-        "fix_uz",
-        BoundaryCondition::Displacement {
-            target: Target::Set("fix_uz_node".into()),
-            values: [None, None, Some(0.0), None, None, None],
-        },
-    )
-    .unwrap();
+    if fixture.closed_loop {
+        m.add_boundary_condition(
+            "fix_ux",
+            BoundaryCondition::Displacement {
+                target: Target::Set("fix_ux_nodes".into()),
+                values: [Some(0.0), None, None, None, None, None],
+            },
+        )
+        .unwrap();
+        m.add_boundary_condition(
+            "fix_uz",
+            BoundaryCondition::Displacement {
+                target: Target::Set("fix_uz_node".into()),
+                values: [None, None, Some(0.0), None, None, None],
+            },
+        )
+        .unwrap();
+    } else {
+        m.add_boundary_condition(
+            "sym_x",
+            BoundaryCondition::Symmetry {
+                target: Target::Set("sym_x".into()),
+                plane: Symmetry::X,
+            },
+        )
+        .unwrap();
+        m.add_boundary_condition(
+            "sym_z",
+            BoundaryCondition::Symmetry {
+                target: Target::Set("sym_z".into()),
+                plane: Symmetry::Z,
+            },
+        )
+        .unwrap();
+    }
     m.add_load(
         "tension",
         model::Load::Pressure {
@@ -121,15 +141,20 @@ fn solve_embedded_crack(
     );
     step.output.clear();
     step.boundary_conditions.insert("sym_y".into());
-    step.boundary_conditions.insert("fix_ux".into());
-    step.boundary_conditions.insert("fix_uz".into());
+    if fixture.closed_loop {
+        step.boundary_conditions.insert("fix_ux".into());
+        step.boundary_conditions.insert("fix_uz".into());
+    } else {
+        step.boundary_conditions.insert("sym_x".into());
+        step.boundary_conditions.insert("sym_z".into());
+    }
     step.loads.insert("tension".into());
     m.add_step(step, None).unwrap();
 
     let ctx = FieldCraftContext::from_model(&m, "Elastic", &[], false).unwrap();
     let cfg = DomainConfig {
         front_nodes: fixture.front_nodes.clone(),
-        closed_loop: true,
+        closed_loop: fixture.closed_loop,
         front_order: FrontOrder::Quadratic,
         crack_plane_normal: [0.0, 1.0, 0.0],
         advance_hint: AdvanceHint::AwayFromPoint([0.0, 0.0, 0.0]),
@@ -156,7 +181,7 @@ fn solve_embedded_crack(
     let mut observer = |snap: &dyn GaussPointSnapshot| -> solver::Result<()> {
         eval_out = Some(
             domain
-                .evaluate_j(
+                .evaluate_all(
                     snap,
                     StepMetadata {
                         step_index: 0,
@@ -193,9 +218,102 @@ fn bm01b_penny_crack_mode1_sneddon_and_exact_curvature() {
     let a = fix.geometry["a"];
     let k_exact = sneddon_ki(SIGMA_0, a);
 
+    let nu = 0.30_f64;
+    let warp3d_t11 = -81.46_f64;
+    let res = solve_embedded_crack(&fix, nu, CurvatureMode::Circular, 6, (2, 6));
+    let mut k_vals = Vec::with_capacity(res.stations.len());
+    let mut t11_vals = Vec::with_capacity(res.stations.len());
+    for st in &res.stations {
+        let kappa_err = (st.kappa - 1.0 / a).abs() / (1.0 / a);
+        assert!(
+            kappa_err < 1e-10,
+            "nu={nu} station {} kappa={} expected {} (err={kappa_err})",
+            st.station_index,
+            st.kappa,
+            1.0 / a
+        );
+        let k_err = (st.k_j - k_exact).abs() / k_exact;
+        assert!(
+            k_err < 0.005,
+            "nu={nu} station {} K_I={} expected {k_exact} (err={:.4}%)",
+            st.station_index,
+            st.k_j,
+            100.0 * k_err
+        );
+        let spread = st.ring_spread_pct.expect("ring_spread_pct");
+        assert!(
+            spread < 0.5,
+            "nu={nu} station {} ring_spread={spread:.4}% >= 0.5%",
+            st.station_index
+        );
+        let InteractionOutcome::Computed(int_res) = &st.interaction else {
+            panic!("expected Computed interaction outcome");
+        };
+        let int_k_err = (int_res.k_i - k_exact).abs() / k_exact;
+        assert!(
+            int_k_err < 0.005,
+            "nu={nu} station {} interaction K_I={} expected {k_exact} (err={:.4}%)",
+            st.station_index,
+            int_res.k_i,
+            100.0 * int_k_err
+        );
+        assert_eq!(int_res.k_ii, 0.0);
+        assert_eq!(int_res.k_iii, 0.0);
+        let ec_err = int_res.energy_consistency_rel_err.expect("energy_consistency_rel_err");
+        assert!(
+            ec_err < 0.005,
+            "nu={nu} station {} energy consistency err={ec_err:.4e} >= 0.5%",
+            st.station_index
+        );
+        // On the coarse ns=6 bm01b_penny mesh, WARP3D 18.5.0 produces T_11 = -81.46 MPa
+        // at nu=0.30 due to angular discretization; verify < 0.5% parity with WARP3D here
+        // (exact Wang 2004 T_11 = -(1+2*nu)/2 * sigma_0 is verified on bm01b_penny_tstress).
+        let t11_warp_err = (int_res.t_11 - warp3d_t11).abs() / warp3d_t11.abs();
+        assert!(
+            t11_warp_err < 0.005,
+            "nu={nu} station {} T_11={} expected WARP3D {warp3d_t11} (err={:.4}%)",
+            st.station_index,
+            int_res.t_11,
+            100.0 * t11_warp_err
+        );
+        let t11_ring_vals: Vec<f64> = int_res
+            .rings
+            .iter()
+            .filter(|r| r.ring >= 2 && r.ring <= 6)
+            .map(|r| r.t_11)
+            .collect();
+        let t11_ring_spread = ring_spread_pct(&t11_ring_vals).expect("t11_ring_spread");
+        assert!(
+            t11_ring_spread < 0.5,
+            "nu={nu} station {} T_11 ring_spread={t11_ring_spread:.4}% >= 0.5%",
+            st.station_index
+        );
+        k_vals.push(st.k_j);
+        t11_vals.push(int_res.t_11);
+    }
+    let az_spread = ring_spread_pct(&k_vals).unwrap();
+    assert!(
+        az_spread < 0.5,
+        "nu={nu} azimuthal K_I spread {az_spread:.4}% >= 0.5%"
+    );
+    let t11_az_spread = ring_spread_pct(&t11_vals).unwrap();
+    assert!(
+        t11_az_spread < 0.5,
+        "nu={nu} azimuthal T_11 spread {t11_az_spread:.4}% >= 0.5%"
+    );
+}
+
+#[test]
+fn bm01b_penny_tstress_wang_exact() {
+    let fix: CrackMeshFixture =
+        load_gzip_json_verified(MANIFEST_MESHES, "bm01b_penny_tstress").unwrap();
+    let a = fix.geometry["a"];
+    let k_exact = sneddon_ki(SIGMA_0, a);
+
     for nu in [0.30, 0.25] {
-        let res = solve_embedded_crack(&fix, nu, CurvatureMode::Circular, 6, (2, 6));
-        let mut k_vals = Vec::with_capacity(res.stations.len());
+        let t11_exact = -0.5 * (1.0 + 2.0 * nu) * SIGMA_0;
+        let res = solve_embedded_crack(&fix, nu, CurvatureMode::Circular, 10, (5, 10));
+        let mut t11_vals = Vec::with_capacity(res.stations.len());
         for st in &res.stations {
             let kappa_err = (st.kappa - 1.0 / a).abs() / (1.0 / a);
             assert!(
@@ -213,18 +331,51 @@ fn bm01b_penny_crack_mode1_sneddon_and_exact_curvature() {
                 st.k_j,
                 100.0 * k_err
             );
-            let spread = st.ring_spread_pct.expect("ring_spread_pct");
+            let InteractionOutcome::Computed(int_res) = &st.interaction else {
+                panic!("expected Computed interaction outcome");
+            };
+            let int_k_err = (int_res.k_i - k_exact).abs() / k_exact;
             assert!(
-                spread < 0.5,
-                "nu={nu} station {} ring_spread={spread:.4}% >= 0.5%",
+                int_k_err < 0.005,
+                "nu={nu} station {} interaction K_I={} expected {k_exact} (err={:.4}%)",
+                st.station_index,
+                int_res.k_i,
+                100.0 * int_k_err
+            );
+            assert_eq!(int_res.k_ii, 0.0);
+            assert_eq!(int_res.k_iii, 0.0);
+            let ec_err = int_res.energy_consistency_rel_err.expect("energy_consistency_rel_err");
+            assert!(
+                ec_err < 0.005,
+                "nu={nu} station {} energy consistency err={ec_err:.4e} >= 0.5%",
                 st.station_index
             );
-            k_vals.push(st.k_j);
+            let t11_err = (int_res.t_11 - t11_exact).abs() / t11_exact.abs();
+            assert!(
+                t11_err < 0.005,
+                "nu={nu} station {} T_11={} expected {t11_exact} (err={:.4}%)",
+                st.station_index,
+                int_res.t_11,
+                100.0 * t11_err
+            );
+            let t11_ring_vals: Vec<f64> = int_res
+                .rings
+                .iter()
+                .filter(|r| r.ring >= 5 && r.ring <= 10)
+                .map(|r| r.t_11)
+                .collect();
+            let t11_ring_spread = ring_spread_pct(&t11_ring_vals).expect("t11_ring_spread");
+            assert!(
+                t11_ring_spread < 0.5,
+                "nu={nu} station {} T_11 ring_spread={t11_ring_spread:.4}% >= 0.5%",
+                st.station_index
+            );
+            t11_vals.push(int_res.t_11);
         }
-        let az_spread = ring_spread_pct(&k_vals).unwrap();
+        let t11_az_spread = ring_spread_pct(&t11_vals).unwrap();
         assert!(
-            az_spread < 0.5,
-            "nu={nu} azimuthal K_I spread {az_spread:.4}% >= 0.5%"
+            t11_az_spread < 0.5,
+            "nu={nu} azimuthal T_11 spread {t11_az_spread:.4}% >= 0.5%"
         );
     }
 }
@@ -260,6 +411,25 @@ fn bm01b_elliptical_cracks_mode1_irwin() {
             assert!(
                 spread < 0.5,
                 "{name} station {} ring_spread={spread:.4}% >= 0.5%",
+                st.station_index
+            );
+            let InteractionOutcome::Computed(int_res) = &st.interaction else {
+                panic!("expected Computed interaction outcome");
+            };
+            let int_k_err = (int_res.k_i - k_ref).abs() / k_ref;
+            assert!(
+                int_k_err < 0.005,
+                "{name} station {} interaction K_I={} expected {k_ref} (err={:.4}%)",
+                st.station_index,
+                int_res.k_i,
+                100.0 * int_k_err
+            );
+            assert_eq!(int_res.k_ii, 0.0);
+            assert_eq!(int_res.k_iii, 0.0);
+            let ec_err = int_res.energy_consistency_rel_err.expect("energy_consistency_rel_err");
+            assert!(
+                ec_err < 0.005,
+                "{name} station {} energy consistency err={ec_err:.4e} >= 0.5%",
                 st.station_index
             );
         }
@@ -302,5 +472,24 @@ fn bm01b_penny_three_mesh_observed_order_p_obs() {
     assert!(
         p_32 > 0.85,
         "observed order p_32={p_32:.3} below expected singular convergence"
+    );
+
+    let mean_t11 = |res: &FractureStepResult| -> f64 {
+        res.stations
+            .iter()
+            .map(|s| match &s.interaction {
+                InteractionOutcome::Computed(int_res) => int_res.t_11,
+                _ => panic!("expected Computed interaction outcome"),
+            })
+            .sum::<f64>()
+            / (res.stations.len() as f64)
+    };
+    let t11_exact = -0.5 * (1.0 + 2.0 * 0.30) * SIGMA_0;
+    let e_t_coarse = (mean_t11(&r1) - t11_exact).abs();
+    let e_t_med = (mean_t11(&r2) - t11_exact).abs();
+    let e_t_fine = (mean_t11(&r3) - t11_exact).abs();
+    assert!(
+        e_t_fine < e_t_med && e_t_med < e_t_coarse,
+        "non-monotonic T_11 convergence: e_coarse={e_t_coarse:.4e}, e_med={e_t_med:.4e}, e_fine={e_t_fine:.4e}"
     );
 }

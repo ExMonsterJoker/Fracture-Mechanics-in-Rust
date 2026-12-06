@@ -6,15 +6,16 @@ use std::collections::BTreeMap;
 
 use fem::quadrature::Rule;
 use fem::shape::{hex8, hex20};
-use fem::snapshot::GaussPointData;
+use fem::snapshot::{GaussPointData, GaussPointSnapshot};
 use fracture_engine::domain::{
     eval_element_scalar_dx1, eval_element_voigt6_dx1, extrapolate_scalar_halo,
     extrapolate_voigt6_halo,
 };
 use fracture_engine::{
-    AdvanceHint, AnalyticalSnapshot, CurvatureMode, DEFAULT_BOX_TOL_RELAT, DomainConfig,
-    ElementEntry, FractureContext, FrontOrder, KinematicsMode, LocalTriad, PlaneConstraint,
-    PreparedDomain, QProfile, ResidualFormulation, StepMetadata, SymmetryPlane,
+    AdvanceHint, AnalyticalSnapshot, CrackFaceLoad, CurvatureMode, DEFAULT_BOX_TOL_RELAT,
+    DomainConfig, ElementEntry, FractureContext, FractureError, FrontOrder, InteractionOutcome,
+    KinematicsMode, LoadSchedule, LocalTriad, PlaneConstraint, PreparedDomain, QProfile,
+    ResidualFormulation, StepMetadata, SymmetryPlane, TractionSpec,
 };
 use model::ElementKind;
 
@@ -109,6 +110,7 @@ fn exact_j_from_k(k_i: f64, k_ii: f64, k_iii: f64) -> f64 {
     (k_i * k_i + k_ii * k_ii) / e_prime + (k_iii * k_iii) / (2.0 * mu)
 }
 
+#[derive(Clone)]
 struct TubeFixture {
     ctx: FractureContext,
     front_nodes: Vec<u32>,
@@ -122,6 +124,22 @@ fn build_hex20_tube(
     n_theta: usize,
     n_z_segs: usize,
     r_outer: f64,
+    z_len: f64,
+    radius_curv: Option<f64>,
+    rot: &[[f64; 3]; 3],
+) -> TubeFixture {
+    build_hex20_tube_with_radii(
+        n_rings, n_theta, n_z_segs, r_outer, None, z_len, radius_curv, rot,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_hex20_tube_with_radii(
+    n_rings: usize,
+    n_theta: usize,
+    n_z_segs: usize,
+    r_outer: f64,
+    ring_radii: Option<&[f64]>,
     z_len: f64,
     radius_curv: Option<f64>,
     rot: &[[f64; 3]; 3],
@@ -148,7 +166,18 @@ fn build_hex20_tube(
         if let Some(&id) = grid.get(&(ir, it, iz)) {
             return id;
         }
-        let r = r_outer * (ir as f64) / ((2 * n_rings) as f64);
+        let r = if let Some(radii) = ring_radii {
+            if ir == 0 {
+                0.0
+            } else if ir.is_multiple_of(2) {
+                radii[ir / 2 - 1]
+            } else {
+                let r_prev = if ir == 1 { 0.0 } else { radii[ir / 2 - 1] };
+                0.5 * (r_prev + radii[ir / 2])
+            }
+        } else {
+            r_outer * (ir as f64) / ((2 * n_rings) as f64)
+        };
         let theta = -std::f64::consts::PI
             + 2.0 * std::f64::consts::PI * (it as f64) / ((2 * n_theta) as f64);
         let s_z = z_len * (iz as f64) / ((2 * n_z_segs) as f64);
@@ -581,4 +610,503 @@ fn bm01a_polynomial_extrapolation_hex8_and_hex20() {
             expected
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn populate_williams_plus_t_snapshot(
+    fixture: &TubeFixture,
+    rot: &[[f64; 3]; 3],
+    radius_curv: Option<f64>,
+    k_i: f64,
+    k_ii: f64,
+    k_iii: f64,
+    t_11: f64,
+    e33_prescribed: f64,
+) -> AnalyticalSnapshot {
+    let mut snap = AnalyticalSnapshot::new(1.0, 1);
+    let mu = E / (2.0 * (1.0 + NU));
+    let t_33 = E * e33_prescribed + NU * t_11;
+    let eps_t11 = ((1.0 - NU * NU) / E) * t_11 - NU * e33_prescribed;
+    let eps_t22 = (-NU * (1.0 + NU) / E) * t_11 - NU * e33_prescribed;
+    let eps_t33 = e33_prescribed;
+
+    // Align the constant T-stress field with the middle station's triad on curved tubes
+    // so div(sigma^T) = 0 and eps^T = sym(grad u^T) hold identically everywhere.
+    let phi_ref = if let Some(cap_r) = radius_curv {
+        let z_mid = 2.0_f64; // z_len = 4.0 -> mid = 2.0
+        z_mid / cap_r
+    } else {
+        0.0
+    };
+    let (sp_ref, cp_ref) = phi_ref.sin_cos();
+    let r_phi_ref = [[cp_ref, 0.0, -sp_ref], [0.0, 1.0, 0.0], [sp_ref, 0.0, cp_ref]];
+    let r_t_glob = fem::rotation::mul(rot, &r_phi_ref);
+    let r_t_inv = fem::rotation::transpose(&r_t_glob);
+    let sig_t_glob = rotate_voigt_stress(&r_t_glob, &[t_11, 0.0, t_33, 0.0, 0.0, 0.0]);
+
+    for (&node_id, &(r, theta)) in &fixture.node_r_theta {
+        let (u_loc, _, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+        let xyz_glob = fixture.ctx.nodes[&node_id];
+        let u_w_glob = if let Some(cap_r) = radius_curv {
+            let xyz_unrot = fem::rotation::apply(&fem::rotation::transpose(rot), &xyz_glob);
+            let phi = xyz_unrot[2].atan2(xyz_unrot[0] + cap_r);
+            let (sp, cp) = phi.sin_cos();
+            let u_unrot = [
+                u_loc[0] * cp - u_loc[2] * sp,
+                u_loc[1],
+                u_loc[0] * sp + u_loc[2] * cp,
+            ];
+            rotate_vec(rot, u_unrot)
+        } else {
+            rotate_vec(rot, u_loc)
+        };
+
+        let xyz_t = fem::rotation::apply(&r_t_inv, &xyz_glob);
+        let u_t_local = [eps_t11 * xyz_t[0], eps_t22 * xyz_t[1], eps_t33 * xyz_t[2]];
+        let u_t_glob = rotate_vec(&r_t_glob, u_t_local);
+        snap.insert_node_displacement(
+            node_id,
+            [
+                u_w_glob[0] + u_t_glob[0],
+                u_w_glob[1] + u_t_glob[1],
+                u_w_glob[2] + u_t_glob[2],
+            ],
+        );
+    }
+
+    let r_inv = fem::rotation::transpose(rot);
+    for (&elem_label, entry) in &fixture.ctx.elements {
+        let elem_xyz: Vec<[f64; 3]> = entry
+            .nodes
+            .iter()
+            .map(|n| fixture.ctx.nodes[n])
+            .collect();
+        let pts = entry.rule.points();
+        let mut gp_vec = Vec::with_capacity(pts.len());
+        for pt in pts {
+            let s = hex20(pt.xi);
+            let mut xyz_glob = [0.0_f64; 3];
+            for (p, &ni) in elem_xyz.iter().zip(s.values()) {
+                xyz_glob[0] += ni * p[0];
+                xyz_glob[1] += ni * p[1];
+                xyz_glob[2] += ni * p[2];
+            }
+            let xyz_unrot = fem::rotation::apply(&r_inv, &xyz_glob);
+            let (r, theta, r_gp_rot) = if let Some(cap_r) = radius_curv {
+                let phi = xyz_unrot[2].atan2(xyz_unrot[0] + cap_r);
+                let x_loc = (xyz_unrot[0] + cap_r) * phi.cos() + xyz_unrot[2] * phi.sin() - cap_r;
+                let y_loc = xyz_unrot[1];
+                let r = (x_loc * x_loc + y_loc * y_loc).sqrt();
+                let theta = y_loc.atan2(x_loc);
+                let (sp, cp) = phi.sin_cos();
+                let r_phi = [[cp, 0.0, -sp], [0.0, 1.0, 0.0], [sp, 0.0, cp]];
+                (r, theta, fem::rotation::mul(rot, &r_phi))
+            } else {
+                let r = (xyz_unrot[0] * xyz_unrot[0] + xyz_unrot[1] * xyz_unrot[1]).sqrt();
+                let theta = xyz_unrot[1].atan2(xyz_unrot[0]);
+                (r, theta, *rot)
+            };
+
+            let (_, sig_w_loc, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+            let sig_w_glob = rotate_voigt_stress(&r_gp_rot, &sig_w_loc);
+            let sig_tot_glob = [0, 1, 2, 3, 4, 5].map(|i| sig_w_glob[i] + sig_t_glob[i]);
+
+            // Compute total elastic strain energy density W_e,0 = 0.5 * sigma : eps
+            let [s11, s22, s33, s12, s13, s23] = sig_tot_glob;
+            let tr = s11 + s22 + s33;
+            let w_e0 = 0.5
+                * ((s11 * (s11 - NU * (s22 + s33))
+                    + s22 * (s22 - NU * (s11 + s33))
+                    + s33 * (s33 - NU * (s11 + s22)))
+                    / E
+                    + 2.0 * (s12 * s12 + s13 * s13 + s23 * s23) / (2.0 * mu));
+            let _ = tr;
+
+            gp_vec.push(GaussPointData {
+                xyz_ref: xyz_glob,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: sig_tot_glob,
+                w_elastic_0: w_e0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            });
+        }
+        snap.insert_element(elem_label, gp_vec);
+    }
+
+    snap
+}
+
+#[test]
+fn bm01a_straight_and_curved_simultaneous_k_and_t_stress() {
+    let k_i = 40.0 * 1000.0_f64.sqrt();
+    let k_ii = 25.0 * 1000.0_f64.sqrt();
+    let k_iii = 15.0 * 1000.0_f64.sqrt();
+    let t_11 = -80.0_f64;
+    let e33_prescribed = 2.0e-4_f64;
+    let t_33 = E * e33_prescribed + NU * t_11; // +16.0 MPa
+
+    let rot_0 = rotation_matrix_euler(0.0, 0.0, 0.0);
+    let rot_3d = rotation_matrix_euler(37.0, -22.0, 61.0);
+
+    // 1. Straight 5-ring Hex20 tube (graded radial rings for < 0.05% T-stress accuracy)
+    let straight_radii = [0.60, 0.68, 0.76, 0.84, 0.92, 1.00];
+    let fix_s0 = build_hex20_tube_with_radii(
+        6,
+        24,
+        2,
+        1.0,
+        Some(&straight_radii),
+        2.0,
+        None,
+        &rot_0,
+    );
+    let snap_s0 = populate_williams_plus_t_snapshot(
+        &fix_s0,
+        &rot_0,
+        None,
+        k_i,
+        k_ii,
+        k_iii,
+        t_11,
+        e33_prescribed,
+    );
+    let cfg_s0 = DomainConfig {
+        front_nodes: fix_s0.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot_0, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::Direction(rotate_vec(&rot_0, [1.0, 0.0, 0.0])),
+        q_profile: QProfile::UniformFrontAdvance,
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom_s0 = PreparedDomain::new(&fix_s0.ctx, cfg_s0).unwrap();
+    let res_s0 = dom_s0
+        .evaluate_all(&snap_s0, StepMetadata { step_index: 0 })
+        .unwrap();
+
+    let res_s0_int = dom_s0
+        .evaluate_interaction(&snap_s0, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert!(res_s0_int.stations.iter().all(|s| matches!(
+        &s.interaction,
+        InteractionOutcome::Computed(int) if int.energy_consistency_rel_err.is_none()
+    )));
+    if let (
+        InteractionOutcome::Computed(a),
+        InteractionOutcome::Computed(b),
+    ) = (&res_s0_int.stations[0].interaction, &res_s0.stations[0].interaction)
+    {
+        assert_eq!(a.k_i, b.k_i);
+    } else {
+        panic!("expected Computed interaction outcome");
+    }
+
+    let fix_sr = build_hex20_tube_with_radii(
+        6,
+        24,
+        2,
+        1.0,
+        Some(&straight_radii),
+        2.0,
+        None,
+        &rot_3d,
+    );
+    let snap_sr = populate_williams_plus_t_snapshot(
+        &fix_sr,
+        &rot_3d,
+        None,
+        k_i,
+        k_ii,
+        k_iii,
+        t_11,
+        e33_prescribed,
+    );
+    let cfg_sr = DomainConfig {
+        front_nodes: fix_sr.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot_3d, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::Direction(rotate_vec(&rot_3d, [1.0, 0.0, 0.0])),
+        q_profile: QProfile::UniformFrontAdvance,
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom_sr = PreparedDomain::new(&fix_sr.ctx, cfg_sr).unwrap();
+    let res_sr1 = dom_sr
+        .evaluate_all(&snap_sr, StepMetadata { step_index: 0 })
+        .unwrap();
+    let res_sr2 = dom_sr
+        .evaluate_all(&snap_sr, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert_eq!(res_sr1, res_sr2, "straight mixed-mode+T must be 0-ULP deterministic");
+
+    let InteractionOutcome::Computed(int_s0) = &res_s0.stations[0].interaction else {
+        panic!("expected Computed interaction outcome");
+    };
+    let InteractionOutcome::Computed(int_sr) = &res_sr1.stations[0].interaction else {
+        panic!("expected Computed interaction outcome");
+    };
+    assert!(
+        int_sr.energy_consistency_rel_err.unwrap() < 5.0e-4,
+        "straight energy consistency err={:?}",
+        int_sr.energy_consistency_rel_err
+    );
+    for ring in &int_sr.rings {
+        if ring.ring >= 2 && ring.ring <= 5 {
+            assert!((ring.k_i - k_i).abs() / k_i < 5.0e-4);
+            assert!((ring.k_ii - k_ii).abs() / k_ii < 5.0e-4);
+            assert!((ring.k_iii - k_iii).abs() / k_iii < 5.0e-4);
+            assert!(
+                (ring.t_11 - t_11).abs() / t_11.abs() < 5.0e-4,
+                "straight Ring {} t_11={} expected {} (rel_err={:.4e})",
+                ring.ring,
+                ring.t_11,
+                t_11,
+                (ring.t_11 - t_11).abs() / t_11.abs()
+            );
+            assert!((ring.t_33 - t_33).abs() / t_33.abs() < 5.0e-4);
+        }
+    }
+    assert!((int_sr.k_i - int_s0.k_i).abs() / int_s0.k_i.abs() < 1.0e-4);
+    assert!((int_sr.k_ii - int_s0.k_ii).abs() / int_s0.k_ii.abs() < 1.0e-4);
+    assert!((int_sr.k_iii - int_s0.k_iii).abs() / int_s0.k_iii.abs() < 1.0e-4);
+    assert!((int_sr.t_11 - int_s0.t_11).abs() / int_s0.t_11.abs() < 1.0e-4);
+    assert!((int_sr.t_33 - int_s0.t_33).abs() / int_s0.t_33.abs() < 1.0e-4);
+
+    // 2. Curved 5-ring Hex20 tube (R = 1000 mm)
+    let r_curv = 1000.0_f64;
+    let curved_radii = [0.012, 0.0136, 0.0152, 0.0168, 0.0184, 0.020];
+    let fix_c0 = build_hex20_tube_with_radii(
+        6,
+        24,
+        4,
+        0.02,
+        Some(&curved_radii),
+        4.0,
+        Some(r_curv),
+        &rot_0,
+    );
+    let snap_c0 = populate_williams_plus_t_snapshot(
+        &fix_c0,
+        &rot_0,
+        Some(r_curv),
+        k_i,
+        k_ii,
+        k_iii,
+        t_11,
+        e33_prescribed,
+    );
+    let cfg_c0 = DomainConfig {
+        front_nodes: fix_c0.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot_0, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::AwayFromPoint(rotate_vec(&rot_0, [-r_curv, 0.0, 0.0])),
+        curvature_mode: CurvatureMode::Circular,
+        q_profile: QProfile::PointwiseStation {
+            style: fracture_engine::PointwiseStyle::SingleStation(2),
+            order: fracture_engine::FrontQOrder::Quadratic,
+            include_midside_stations: false,
+        },
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom_c0 = PreparedDomain::new(&fix_c0.ctx, cfg_c0).unwrap();
+    let res_c0 = dom_c0
+        .evaluate_all(&snap_c0, StepMetadata { step_index: 0 })
+        .unwrap();
+
+    let fix_cr = build_hex20_tube_with_radii(
+        6,
+        24,
+        4,
+        0.02,
+        Some(&curved_radii),
+        4.0,
+        Some(r_curv),
+        &rot_3d,
+    );
+    let snap_cr = populate_williams_plus_t_snapshot(
+        &fix_cr,
+        &rot_3d,
+        Some(r_curv),
+        k_i,
+        k_ii,
+        k_iii,
+        t_11,
+        e33_prescribed,
+    );
+    let cfg_cr = DomainConfig {
+        front_nodes: fix_cr.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot_3d, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::AwayFromPoint(rotate_vec(&rot_3d, [-r_curv, 0.0, 0.0])),
+        curvature_mode: CurvatureMode::Circular,
+        q_profile: QProfile::PointwiseStation {
+            style: fracture_engine::PointwiseStyle::SingleStation(2),
+            order: fracture_engine::FrontQOrder::Quadratic,
+            include_midside_stations: false,
+        },
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom_cr = PreparedDomain::new(&fix_cr.ctx, cfg_cr).unwrap();
+    let res_cr1 = dom_cr
+        .evaluate_all(&snap_cr, StepMetadata { step_index: 0 })
+        .unwrap();
+    let res_cr2 = dom_cr
+        .evaluate_all(&snap_cr, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert_eq!(res_cr1, res_cr2, "curved mixed-mode+T must be 0-ULP deterministic");
+
+    let InteractionOutcome::Computed(int_c0) = &res_c0.stations[0].interaction else {
+        panic!("expected Computed interaction outcome");
+    };
+    let InteractionOutcome::Computed(int_cr) = &res_cr1.stations[0].interaction else {
+        panic!("expected Computed interaction outcome");
+    };
+    assert!(
+        int_cr.energy_consistency_rel_err.unwrap() < 5.0e-4,
+        "curved energy consistency err={:?}",
+        int_cr.energy_consistency_rel_err
+    );
+    for ring in &int_cr.rings {
+        if ring.ring >= 2 && ring.ring <= 5 {
+            assert!((ring.k_i - k_i).abs() / k_i < 5.0e-4);
+            assert!((ring.k_ii - k_ii).abs() / k_ii < 5.0e-4);
+            assert!((ring.k_iii - k_iii).abs() / k_iii < 5.0e-4);
+            assert!(
+                (ring.t_11 - t_11).abs() / t_11.abs() < 5.0e-4,
+                "curved ring {}: t_11={}, expected={}, rel_err={}",
+                ring.ring,
+                ring.t_11,
+                t_11,
+                (ring.t_11 - t_11).abs() / t_11.abs()
+            );
+            assert!((ring.t_33 - t_33).abs() / t_33.abs() < 5.0e-4);
+        }
+    }
+    assert!((int_cr.k_i - int_c0.k_i).abs() / int_c0.k_i.abs() < 1.0e-4);
+    assert!((int_cr.k_ii - int_c0.k_ii).abs() / int_c0.k_ii.abs() < 1.0e-4);
+    assert!((int_cr.k_iii - int_c0.k_iii).abs() / int_c0.k_iii.abs() < 1.0e-4);
+    assert!((int_cr.t_11 - int_c0.t_11).abs() / int_c0.t_11.abs() < 1.0e-4);
+    assert!((int_cr.t_33 - int_c0.t_33).abs() / int_c0.t_33.abs() < 1.0e-4);
+}
+
+#[test]
+fn bm01a_face_traction_j_face_i_face_and_guards() {
+    let rot_0 = rotation_matrix_euler(0.0, 0.0, 0.0);
+    let mut fix = build_hex20_tube(6, 12, 2, 1.0, 2.0, None, &rot_0);
+    let k_i = 40.0 * 1000.0_f64.sqrt();
+    let snap = populate_williams_snapshot(&fix, &rot_0, None, k_i, 0.0, 0.0);
+
+    // Find crack-face faces (y = 0, x < 0): it_seg == 0 (face 2, bottom y<=0) and it_seg == 11 (face 4, top y>=0)
+    // In build_hex20_tube, face 2 is [0,1,5,4] (theta = -pi) and face 4 is [2,3,7,6] (theta = +pi).
+    for (&el, entry) in &fix.ctx.elements {
+        for (fi, f) in entry.kind.faces().iter().enumerate() {
+            let ys: Vec<f64> = f.iter().map(|&li| fix.ctx.nodes[&entry.nodes[li]][1]).collect();
+            let xs: Vec<f64> = f.iter().map(|&li| fix.ctx.nodes[&entry.nodes[li]][0]).collect();
+            if ys.iter().all(|&y| y.abs() < 1e-12) && xs.iter().any(|&x| x < -1e-6) {
+                fix.ctx.crack_faces.push(CrackFaceLoad {
+                    elem_label: el,
+                    face_idx: fi,
+                    traction: TractionSpec::UniformPressure(10.0),
+                    schedule: LoadSchedule::GlobalLoadFactor,
+                });
+            }
+        }
+    }
+    assert!(!fix.ctx.crack_faces.is_empty());
+
+    let cfg = DomainConfig {
+        front_nodes: fix.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: [0.0, 1.0, 0.0],
+        advance_hint: AdvanceHint::Direction([1.0, 0.0, 0.0]),
+        q_profile: QProfile::UniformFrontAdvance,
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom = PreparedDomain::new(&fix.ctx, cfg.clone()).unwrap();
+    let res = dom.evaluate_all(&snap, StepMetadata { step_index: 0 }).unwrap();
+    assert!(res.stations[0].rings[1].j_face > 0.0);
+    let InteractionOutcome::Computed(int_res) = &res.stations[0].interaction else {
+        panic!("expected Computed");
+    };
+    assert!(int_res.k_i > k_i);
+
+    let mut fix_no_cf = fix.clone();
+    fix_no_cf.ctx.crack_faces.clear();
+    let dom_no_cf = PreparedDomain::new(&fix_no_cf.ctx, cfg.clone()).unwrap();
+    let res_no_cf = dom_no_cf.evaluate_all(&snap, StepMetadata { step_index: 0 }).unwrap();
+    let InteractionOutcome::Computed(int_no_cf) = &res_no_cf.stations[0].interaction else {
+        panic!("expected Computed");
+    };
+    assert!((int_res.t_11 - int_no_cf.t_11).abs() < 1e-12);
+
+    // Tangential traction guard
+    let mut fix_tan = fix.clone();
+    fix_tan.ctx.crack_faces[0].traction = TractionSpec::UniformTraction([1.0, 10.0, 0.0]);
+    let dom_tan = PreparedDomain::new(&fix_tan.ctx, cfg.clone()).unwrap();
+    assert!(matches!(
+        dom_tan.evaluate_interaction(&snap, StepMetadata { step_index: 0 }),
+        Err(FractureError::UnsupportedTangentialTractionInTStress { .. })
+    ));
+
+    // CombinedFaceTractionAndThermal guard
+    let mut snap_th = snap;
+    let first_cf_el = fix.ctx.crack_faces[0].elem_label;
+    let mut pts = snap_th.element_gauss_points(first_cf_el).unwrap();
+    pts[0].eps_thermal[0] = 1.0e-5;
+    snap_th.insert_element(first_cf_el, pts);
+    assert!(matches!(
+        dom.evaluate_j(&snap_th, StepMetadata { step_index: 0 }),
+        Err(FractureError::CombinedFaceTractionAndThermal { .. })
+    ));
 }

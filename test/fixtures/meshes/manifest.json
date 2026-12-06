@@ -27,6 +27,12 @@
       "bytes": 669936
     },
     {
+      "name": "bm01b_penny_tstress",
+      "path": "bm01b_penny_tstress.json.gz",
+      "sha256": "88358989218252ee006e8fa2aac5db252c9098f9be59123a2915b73cde012fa2",
+      "bytes": 403003
+    },
+    {
       "name": "bm01b_ellip_ac05",
       "path": "bm01b_ellip_ac05.json.gz",
       "sha256": "80886d77505a7141b05b60c7b285ab7a20c813248efba74bf1e0aaecb58ca6f4",

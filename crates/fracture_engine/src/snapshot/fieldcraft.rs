@@ -35,7 +35,7 @@ impl CrackFaceTractionSet {
 }
 
 /// Quad4 / Quad8 shape functions `(N, dN/dxi, dN/deta)` matching `model::nodal::quadrilateral`.
-fn quad_face_shape(nodes: usize, xi: f64, eta: f64) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+pub(crate) fn quad_face_shape(nodes: usize, xi: f64, eta: f64) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
     if !matches!(nodes, 4 | 8) {
         return Err(FractureError::InvalidInput(format!(
             "quadrilateral face must have 4 or 8 nodes, got {nodes}"

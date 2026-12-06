@@ -355,6 +355,7 @@ fn build_embedded_elliptical_fixture(
     n_top: usize,
     r_box: f64,
     phi_clustering: f64,
+    octant_only: bool,
 ) -> Result<CrackMeshFixture, String> {
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut node_map: BTreeMap<[i64; 3], u32> = BTreeMap::new();
@@ -402,7 +403,9 @@ fn build_embedded_elliptical_fixture(
     let k_split = n_phi_q / 2;
 
     let adaptive_sharp = a / c < 0.3;
-    let ring_radii = if adaptive_sharp {
+    let ring_radii = if octant_only {
+        smooth_graded_1d(0.0, 0.792 * r_box, n_rings, 0.25, 1.8)[1..].to_vec()
+    } else if adaptive_sharp {
         (1..=n_rings)
             .map(|i| 0.80 * r_box * (i as f64) / (n_rings as f64))
             .collect()
@@ -484,7 +487,12 @@ fn build_embedded_elliptical_fixture(
     let mut non_front_tips: BTreeSet<u32> = BTreeSet::new();
 
     let tol = 1e-9 * a.min(c);
-    for &(quad_idx, sx, sz) in &[(0usize, 1.0_f64, 1.0_f64), (1, -1.0, 1.0), (2, -1.0, -1.0), (3, 1.0, -1.0)] {
+    let quadrants: &[(usize, f64, f64)] = if octant_only {
+        &[(0usize, 1.0_f64, 1.0_f64)]
+    } else {
+        &[(0usize, 1.0_f64, 1.0_f64), (1, -1.0, 1.0), (2, -1.0, -1.0), (3, 1.0, -1.0)]
+    };
+    for &(quad_idx, sx, sz) in quadrants {
         let map_xyz = |p: [f64; 3]| -> [f64; 3] { [sx * p[0], p[1], sz * p[2]] };
         let global_phi = |phi_slot: usize| -> usize {
             match quad_idx {
@@ -969,7 +977,8 @@ fn build_embedded_elliptical_fixture(
         }
     }
 
-    let front_nodes: Vec<u32> = (0..total_phi_slots)
+    let front_slot_count = if octant_only { 2 * n_phi_q + 1 } else { total_phi_slots };
+    let front_nodes: Vec<u32> = (0..front_slot_count)
         .map(|slot| {
             tip_map
                 .get(&(slot, 0))
@@ -980,6 +989,8 @@ fn build_embedded_elliptical_fixture(
 
     let tol = 1e-9 * a.min(c);
     let mut sym_crack_plane = Vec::new();
+    let mut sym_x = Vec::new();
+    let mut sym_z = Vec::new();
     let mut fix_ux_nodes = Vec::new();
     let mut fix_uz_node = None;
     for (idx, &xyz) in points.iter().enumerate() {
@@ -989,6 +1000,12 @@ fn build_embedded_elliptical_fixture(
             && !non_front_tips.contains(&nid)
         {
             sym_crack_plane.push(nid);
+        }
+        if octant_only && xyz[0].abs() <= tol {
+            sym_x.push(nid);
+        }
+        if octant_only && xyz[2].abs() <= tol {
+            sym_z.push(nid);
         }
         if xyz[1].abs() <= tol && xyz[0].abs() <= tol && (xyz[2].abs() - half_w).abs() <= tol {
             fix_ux_nodes.push(nid);
@@ -1001,6 +1018,10 @@ fn build_embedded_elliptical_fixture(
     let mut node_sets = BTreeMap::new();
     node_sets.insert("crack_front".to_string(), front_nodes.clone());
     node_sets.insert("sym_crack_plane".to_string(), sym_crack_plane);
+    if octant_only {
+        node_sets.insert("sym_x".to_string(), sym_x);
+        node_sets.insert("sym_z".to_string(), sym_z);
+    }
     node_sets.insert("fix_ux_nodes".to_string(), fix_ux_nodes);
     node_sets.insert(
         "fix_uz_node".to_string(),
@@ -1023,7 +1044,7 @@ fn build_embedded_elliptical_fixture(
         name: name.to_string(),
         description: description.to_string(),
         geometry,
-        closed_loop: true,
+        closed_loop: !octant_only,
         n_rings,
         ring_outer_radii: ring_radii,
         nodes: points,
@@ -1799,16 +1820,17 @@ fn main() -> Result<(), String> {
 
     // 1. BM-01b Embedded Penny & Elliptical Cracks
     let bm01b_specs = [
-        ("bm01b_penny", "Embedded penny crack Tier 2 (32 segs)", 10.0, 10.0, 125.0, 125.0, 6, 6, 8, 2, 1, 2, 3, 3, 6, 1.5, 1.0),
-        ("bm01b_penny_k1", "Embedded penny crack k=1", 10.0, 10.0, 125.0, 125.0, 3, 4, 2, 1, 1, 1, 1, 1, 3, 1.5, 1.0),
-        ("bm01b_penny_k2", "Embedded penny crack k=2", 10.0, 10.0, 125.0, 125.0, 6, 8, 4, 2, 2, 2, 2, 2, 6, 1.5, 1.0),
-        ("bm01b_penny_k3", "Embedded penny crack k=3", 10.0, 10.0, 125.0, 125.0, 9, 12, 6, 3, 3, 3, 3, 3, 9, 1.5, 1.0),
-        ("bm01b_ellip_ac05", "Embedded elliptical crack a/c=0.5", 10.0, 20.0, 250.0, 250.0, 6, 8, 8, 2, 1, 2, 3, 3, 8, 2.5, 1.20),
-        ("bm01b_ellip_ac02", "Embedded elliptical crack a/c=0.2", 10.0, 50.0, 500.0, 500.0, 6, 6, 16, 3, 1, 2, 3, 2, 9, 0.90, 1.0),
+        ("bm01b_penny", "Embedded penny crack Tier 2 (32 segs)", 10.0, 10.0, 125.0, 125.0, 6, 6, 8, 2, 1, 2, 3, 3, 6, 1.5, 1.0, false),
+        ("bm01b_penny_k1", "Embedded penny crack k=1", 10.0, 10.0, 125.0, 125.0, 3, 4, 2, 1, 1, 1, 1, 1, 3, 1.5, 1.0, false),
+        ("bm01b_penny_k2", "Embedded penny crack k=2", 10.0, 10.0, 125.0, 125.0, 6, 8, 4, 2, 2, 2, 2, 2, 6, 1.5, 1.0, false),
+        ("bm01b_penny_k3", "Embedded penny crack k=3", 10.0, 10.0, 125.0, 125.0, 9, 12, 6, 3, 3, 3, 3, 3, 9, 1.5, 1.0, false),
+        ("bm01b_penny_tstress", "Embedded penny crack octant for T-stress (10 graded rings, 12 sectors, 12 phi)", 10.0, 10.0, 150.0, 150.0, 10, 12, 12, 3, 2, 3, 3, 3, 8, 3.0, 1.0, true),
+        ("bm01b_ellip_ac05", "Embedded elliptical crack a/c=0.5", 10.0, 20.0, 250.0, 250.0, 6, 8, 8, 2, 1, 2, 3, 3, 8, 2.5, 1.20, false),
+        ("bm01b_ellip_ac02", "Embedded elliptical crack a/c=0.2", 10.0, 50.0, 500.0, 500.0, 6, 6, 16, 3, 1, 2, 3, 2, 9, 0.90, 1.0, false),
     ];
-    for (name, desc, a, c, hw, hh, nr, ns, npq, nrad, ntr, nbl, nlg, nfr, ntp, rb, pc) in bm01b_specs {
+    for (name, desc, a, c, hw, hh, nr, ns, npq, nrad, ntr, nbl, nlg, nfr, ntp, rb, pc, octant) in bm01b_specs {
         let fix = build_embedded_elliptical_fixture(
-            name, desc, a, c, hw, hh, nr, ns, npq, nrad, ntr, nbl, nlg, nfr, ntp, rb, pc,
+            name, desc, a, c, hw, hh, nr, ns, npq, nrad, ntr, nbl, nlg, nfr, ntp, rb, pc, octant,
         )?;
         let entry = write_gzip_fixture(&meshes_dir, &fix)?;
         total_bytes += entry.bytes.unwrap_or(0);

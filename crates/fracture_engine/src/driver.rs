@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use fem::snapshot::GaussPointSnapshot;
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{assemble_station_j, effective_modulus, symmetry_factor};
+use crate::assemble::{
+    assemble_station_interaction, assemble_station_j, effective_modulus, symmetry_factor,
+};
+use crate::domain::face_j::evaluate_small_strain_j_face_bar;
 use crate::domain::j_integral::evaluate_small_strain_j_mech_bar;
 use crate::domain::q_field::{FrontQOrder, PointwiseStyle, QProfile, front_nodal_q_values};
 use crate::domain::rings::{
@@ -17,12 +20,14 @@ use crate::frame::curvature::{
 use crate::frame::front::{CrackFront, DEFAULT_BOX_TOL_RELAT, FrontOrder, SymmetryPlane};
 use crate::frame::front_area::compute_front_q_area;
 use crate::frame::triad::{AdvanceHint, LocalTriad, compute_station_tangent};
+use crate::interaction::m_integral::evaluate_interaction_bar;
 use crate::result::{
-    FractureStepResult, KinematicsMode, PlaneConstraint, RESULT_SCHEMA_VERSION, StepMetadata,
+    FractureStepResult, InteractionOutcome, KinematicsMode, PlaneConstraint,
+    RESULT_SCHEMA_VERSION, StationResult, StepMetadata,
 };
 use crate::snapshot::baseline::InitialStateBaseline;
-use crate::snapshot::context::{DomainSubsetCache, FractureContext};
-use crate::{FiniteStrainConflict, FractureError, Result};
+use crate::snapshot::context::{DomainSubsetCache, FractureContext, TractionSpec};
+use crate::{FiniteStrainConflict, FractureError, MechanicalOnlyDiagnostic, Result};
 
 /// Mutually exclusive residual-stress formulation for domain `J` (`dielem_a.f`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +101,7 @@ struct PreparedStation {
     triad: LocalTriad,
     curvature: CurvatureFit,
     active_segments: Vec<usize>,
+    front_local_segments: Vec<([f64; 3], [f64; 3])>,
     ring_plans: Vec<RingPlan>,
     ring1_elements: BTreeSet<u32>,
     a_qs: Vec<f64>,
@@ -110,6 +116,7 @@ pub struct PreparedDomain {
     front: CrackFront,
     stations: Vec<PreparedStation>,
     halo_elements: Vec<u32>,
+    crack_faces_by_elem: BTreeMap<u32, Vec<usize>>,
     young: f64,
     poisson: f64,
 }
@@ -215,6 +222,8 @@ impl PreparedDomain {
                 }
 
                 let active_segments: Vec<usize> = (0..front.segment_count()).collect();
+                let front_local_segments =
+                    build_front_local_segments(ctx, &front, &active_segments, &triad)?;
                 stations.push(PreparedStation {
                     station_index: 0,
                     front_node: front.front_nodes[0],
@@ -223,6 +232,7 @@ impl PreparedDomain {
                     triad,
                     curvature: CurvatureFit::Straight,
                     active_segments,
+                    front_local_segments,
                     ring_plans,
                     ring1_elements,
                     a_qs,
@@ -328,6 +338,8 @@ impl PreparedDomain {
                         fit_station_curvature(&local_xz, seg_len, config.curvature_mode);
 
                     let active_segments = station_active_segments(&front, c_pos, n_corners);
+                    let front_local_segments =
+                        build_front_local_segments(ctx, &front, &active_segments, &triad)?;
 
                     stations.push(PreparedStation {
                         station_index: c_pos,
@@ -337,6 +349,7 @@ impl PreparedDomain {
                         triad,
                         curvature,
                         active_segments,
+                        front_local_segments,
                         ring_plans,
                         ring1_elements,
                         a_qs,
@@ -349,12 +362,21 @@ impl PreparedDomain {
         let halo_elements: Vec<u32> = halo_set.into_iter().collect();
         let (young, poisson) = verify_homogeneous_domain(ctx, &halo_elements)?;
 
+        let mut crack_faces_by_elem: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (idx, cf) in ctx.crack_faces.iter().enumerate() {
+            crack_faces_by_elem.entry(cf.elem_label).or_default().push(idx);
+        }
+        for indices in crack_faces_by_elem.values_mut() {
+            indices.sort_by_key(|&idx| (ctx.crack_faces[idx].face_idx, idx));
+        }
+
         Ok(Self {
             ctx: ctx.clone(),
             config,
             front,
             stations,
             halo_elements,
+            crack_faces_by_elem,
             young,
             poisson,
         })
@@ -367,7 +389,171 @@ impl PreparedDomain {
         meta: StepMetadata,
     ) -> Result<FractureStepResult> {
         let cache = DomainSubsetCache::populate(&self.ctx, &self.halo_elements, snap)?;
+        self.evaluate_j_with_cache(&cache, meta)
+    }
 
+    /// Evaluate mechanical-only two-state interaction integrals (`K_I, K_II, K_III, T_11, T_33`).
+    pub fn evaluate_interaction(
+        &self,
+        snap: &dyn GaussPointSnapshot,
+        meta: StepMetadata,
+    ) -> Result<FractureStepResult> {
+        if self.config.kinematics == KinematicsMode::FiniteStrain {
+            return Err(FractureError::UnsupportedFiniteStrainCombination(
+                FiniteStrainConflict::InteractionIntegral,
+            ));
+        }
+        let cache = DomainSubsetCache::populate(&self.ctx, &self.halo_elements, snap)?;
+        self.check_combined_face_traction_and_thermal(&cache)?;
+        self.check_mechanical_only(&cache)
+            .map_err(FractureError::MechanicalOnlyViolation)?;
+
+        let sym = symmetry_factor(self.config.symmetry);
+        let mut station_results = Vec::with_capacity(self.stations.len());
+        for st in &self.stations {
+            let e33 = compute_e33(&self.ctx, &cache, &self.front, &st.active_segments)?;
+            let mut ring_numbers = Vec::new();
+            let mut i_bars = Vec::new();
+            let mut a_qs = Vec::new();
+
+            for (idx, plan) in st.ring_plans.iter().enumerate() {
+                if plan.ring < self.config.min_ring || plan.ring > self.config.max_ring {
+                    continue;
+                }
+                let i_bar = evaluate_interaction_bar(
+                    &self.ctx,
+                    &cache,
+                    &st.triad,
+                    &self.front,
+                    &st.curvature,
+                    &st.front_local_segments,
+                    plan,
+                    &st.ring1_elements,
+                    st.front_q_order,
+                    self.young,
+                    self.poisson,
+                    self.config.plane_constraint,
+                    &self.crack_faces_by_elem,
+                )?;
+                ring_numbers.push(plan.ring);
+                i_bars.push(i_bar);
+                a_qs.push(st.a_qs[idx]);
+            }
+
+            let int_res = assemble_station_interaction(
+                &ring_numbers,
+                &i_bars,
+                &a_qs,
+                sym,
+                self.config.symmetry,
+                self.young,
+                self.poisson,
+                self.config.plane_constraint,
+                e33,
+                self.config.summary_ring_range,
+                None,
+            );
+
+            station_results.push(StationResult {
+                station_index: st.station_index,
+                front_node: st.front_node,
+                coords: st.coords,
+                arc_length: st.arc_length,
+                triad: st.triad,
+                kappa: st.curvature.kappa(),
+                e33,
+                rings: Vec::new(),
+                j_mean: 0.0,
+                k_j: 0.0,
+                ring_spread_pct: None,
+                interaction: InteractionOutcome::Computed(int_res),
+            });
+        }
+
+        Ok(FractureStepResult {
+            schema_version: RESULT_SCHEMA_VERSION,
+            step_index: meta.step_index,
+            increment: cache.increment(),
+            load_factor: cache.load_factor(),
+            kinematics_mode: self.config.kinematics,
+            plane_constraint: self.config.plane_constraint,
+            summary_ring_range: self.config.summary_ring_range,
+            stations: station_results,
+        })
+    }
+
+    /// Evaluate domain `J` and (when mechanical-only holds) interaction integrals in a single cache pass.
+    pub fn evaluate_all(
+        &self,
+        snap: &dyn GaussPointSnapshot,
+        meta: StepMetadata,
+    ) -> Result<FractureStepResult> {
+        let cache = DomainSubsetCache::populate(&self.ctx, &self.halo_elements, snap)?;
+        let mut step_res = self.evaluate_j_with_cache(&cache, meta)?;
+
+        match self.check_mechanical_only(&cache) {
+            Err(diag) => {
+                for st in &mut step_res.stations {
+                    st.interaction = InteractionOutcome::Inapplicable(diag.clone());
+                }
+            }
+            Ok(()) => {
+                let sym = symmetry_factor(self.config.symmetry);
+                for (st_prep, st_res) in self.stations.iter().zip(&mut step_res.stations) {
+                    let mut ring_numbers = Vec::new();
+                    let mut i_bars = Vec::new();
+                    let mut a_qs = Vec::new();
+
+                    for (idx, plan) in st_prep.ring_plans.iter().enumerate() {
+                        if plan.ring < self.config.min_ring || plan.ring > self.config.max_ring {
+                            continue;
+                        }
+                        let i_bar = evaluate_interaction_bar(
+                            &self.ctx,
+                            &cache,
+                            &st_prep.triad,
+                            &self.front,
+                            &st_prep.curvature,
+                            &st_prep.front_local_segments,
+                            plan,
+                            &st_prep.ring1_elements,
+                            st_prep.front_q_order,
+                            self.young,
+                            self.poisson,
+                            self.config.plane_constraint,
+                            &self.crack_faces_by_elem,
+                        )?;
+                        ring_numbers.push(plan.ring);
+                        i_bars.push(i_bar);
+                        a_qs.push(st_prep.a_qs[idx]);
+                    }
+
+                    let int_res = assemble_station_interaction(
+                        &ring_numbers,
+                        &i_bars,
+                        &a_qs,
+                        sym,
+                        self.config.symmetry,
+                        self.young,
+                        self.poisson,
+                        self.config.plane_constraint,
+                        st_res.e33,
+                        self.config.summary_ring_range,
+                        Some(st_res.j_mean),
+                    );
+                    st_res.interaction = InteractionOutcome::Computed(int_res);
+                }
+            }
+        }
+
+        Ok(step_res)
+    }
+
+    fn evaluate_j_with_cache(
+        &self,
+        cache: &DomainSubsetCache,
+        meta: StepMetadata,
+    ) -> Result<FractureStepResult> {
         if self.config.kinematics == KinematicsMode::FiniteStrain {
             for elem_label in cache.element_labels() {
                 if let Some(pts) = cache.gauss_points(elem_label) {
@@ -390,14 +576,17 @@ impl PreparedDomain {
             ));
         }
 
+        self.check_combined_face_traction_and_thermal(cache)?;
+
         let sym = symmetry_factor(self.config.symmetry);
         let e_eff = effective_modulus(self.young, self.poisson, self.config.plane_constraint);
 
         let mut station_results = Vec::with_capacity(self.stations.len());
         for st in &self.stations {
-            let e33 = compute_e33(&self.ctx, &cache, &self.front, &st.active_segments)?;
+            let e33 = compute_e33(&self.ctx, cache, &self.front, &st.active_segments)?;
             let mut ring_numbers = Vec::new();
             let mut j_mech_bars = Vec::new();
+            let mut j_face_bars = Vec::new();
             let mut a_qs = Vec::new();
 
             for (idx, plan) in st.ring_plans.iter().enumerate() {
@@ -406,15 +595,26 @@ impl PreparedDomain {
                 }
                 let j_bar = evaluate_small_strain_j_mech_bar(
                     &self.ctx,
-                    &cache,
+                    cache,
                     &st.triad,
                     &self.front,
                     plan,
                     &st.ring1_elements,
                     st.front_q_order,
                 )?;
+                let j_face_bar = evaluate_small_strain_j_face_bar(
+                    &self.ctx,
+                    cache,
+                    &st.triad,
+                    &self.front,
+                    plan,
+                    &st.ring1_elements,
+                    st.front_q_order,
+                    &self.crack_faces_by_elem,
+                )?;
                 ring_numbers.push(plan.ring);
                 j_mech_bars.push(j_bar);
+                j_face_bars.push(j_face_bar);
                 a_qs.push(st.a_qs[idx]);
             }
 
@@ -428,6 +628,7 @@ impl PreparedDomain {
                 e33,
                 &ring_numbers,
                 &j_mech_bars,
+                &j_face_bars,
                 &a_qs,
                 sym,
                 e_eff,
@@ -445,6 +646,93 @@ impl PreparedDomain {
             summary_ring_range: self.config.summary_ring_range,
             stations: station_results,
         })
+    }
+
+    fn check_combined_face_traction_and_thermal(&self, cache: &DomainSubsetCache) -> Result<()> {
+        let load_factor = cache.load_factor();
+        for (&elem_label, cf_indices) in &self.crack_faces_by_elem {
+            let Some(pts) = cache.gauss_points(elem_label) else {
+                continue;
+            };
+            let active = cf_indices.iter().any(|&idx| {
+                let cf = &self.ctx.crack_faces[idx];
+                if cf.schedule.evaluate(load_factor).abs() == 0.0 {
+                    return false;
+                }
+                match &cf.traction {
+                    TractionSpec::UniformPressure(p) => *p != 0.0,
+                    TractionSpec::UniformTraction(t) => *t != [0.0; 3],
+                    TractionSpec::Field(_) => true,
+                }
+            });
+            if !active {
+                continue;
+            }
+            let max_th = pts
+                .iter()
+                .map(|gp| max_norm_inf(&gp.eps_thermal))
+                .fold(0.0_f64, f64::max);
+            if max_th > 1.0e-12 {
+                return Err(FractureError::CombinedFaceTractionAndThermal {
+                    elem_label,
+                    max_thermal_strain: max_th,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_mechanical_only(
+        &self,
+        cache: &DomainSubsetCache,
+    ) -> std::result::Result<(), MechanicalOnlyDiagnostic> {
+        let mut max_plastic_strain = 0.0_f64;
+        let mut max_w_plastic_0 = 0.0_f64;
+        let mut max_domain_w_elastic = 0.0_f64;
+        let mut max_thermal_strain = 0.0_f64;
+        let mut max_initial_eigenstrain = 0.0_f64;
+
+        for elem_label in cache.element_labels() {
+            if let Some(pts) = cache.gauss_points(elem_label) {
+                for gp in pts {
+                    max_plastic_strain = max_plastic_strain.max(gp.plastic_strain.abs());
+                    max_w_plastic_0 = max_w_plastic_0.max(gp.w_plastic_0.abs());
+                    max_domain_w_elastic = max_domain_w_elastic.max(gp.w_elastic_0.abs());
+                    max_thermal_strain = max_thermal_strain.max(max_norm_inf(&gp.eps_thermal));
+                    max_initial_eigenstrain =
+                        max_initial_eigenstrain.max(max_norm_inf(&gp.eps_initial));
+                }
+            }
+        }
+
+        let initial_stress_active = self.ctx.initial_stress_active;
+        let baseline_present = matches!(
+            self.config.residual,
+            ResidualFormulation::InitialStateJ7J8 {
+                baseline: Some(_),
+                ..
+            }
+        );
+
+        let violated = max_plastic_strain > 1.0e-12
+            || max_w_plastic_0 > 1.0e-12 * max_domain_w_elastic.max(f64::EPSILON)
+            || max_thermal_strain > 1.0e-12
+            || max_initial_eigenstrain > 1.0e-12
+            || initial_stress_active
+            || baseline_present;
+
+        if violated {
+            Err(MechanicalOnlyDiagnostic {
+                max_plastic_strain,
+                max_w_plastic_0,
+                max_thermal_strain,
+                max_initial_eigenstrain,
+                initial_stress_active,
+                baseline_present,
+            })
+        } else {
+            Ok(())
+        }
     }
 
     pub fn halo_elements(&self) -> &[u32] {
@@ -546,6 +834,33 @@ fn station_active_segments(front: &CrackFront, c_pos: usize, n_corners: usize) -
     } else {
         vec![c_pos - 1, c_pos]
     }
+}
+
+fn build_front_local_segments(
+    ctx: &FractureContext,
+    front: &CrackFront,
+    active_segments: &[usize],
+    triad: &LocalTriad,
+) -> Result<Vec<([f64; 3], [f64; 3])>> {
+    let mut out = Vec::new();
+    for &seg in active_segments {
+        let idx = front.segment_node_indices(seg);
+        match front.front_order {
+            FrontOrder::Linear => {
+                let p0 = triad.point_to_local(ctx.node_coords(front.front_nodes[idx[0]])?);
+                let p1 = triad.point_to_local(ctx.node_coords(front.front_nodes[idx[1]])?);
+                out.push((p0, p1));
+            }
+            FrontOrder::Quadratic => {
+                let p0 = triad.point_to_local(ctx.node_coords(front.front_nodes[idx[0]])?);
+                let p1 = triad.point_to_local(ctx.node_coords(front.front_nodes[idx[1]])?);
+                let p2 = triad.point_to_local(ctx.node_coords(front.front_nodes[idx[2]])?);
+                out.push((p0, p1));
+                out.push((p1, p2));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn max_norm_inf(v: &[f64; 6]) -> f64 {
@@ -667,5 +982,130 @@ mod tests {
             PreparedDomain::new(&ctx_ok, cfg_mid),
             Err(FractureError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn mechanical_only_and_combined_face_thermal_guards() -> Result<()> {
+        use crate::snapshot::analytical::AnalyticalSnapshot;
+        use crate::snapshot::baseline::InitialStateBaseline;
+        use crate::snapshot::context::{CrackFaceLoad, LoadSchedule};
+        use fem::snapshot::GaussPointData;
+
+        let ctx_base = two_ring_hex8_ctx(200_000.0);
+        let cfg = DomainConfig {
+            front_nodes: vec![1, 2],
+            front_order: FrontOrder::Linear,
+            max_ring: 2,
+            summary_ring_range: (1, 2),
+            ..DomainConfig::default()
+        };
+        let dom = PreparedDomain::new(&ctx_base, cfg.clone())?;
+        let zero_gp = |xyz: [f64; 3]| GaussPointData {
+            xyz_ref: xyz,
+            f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            sigma: [0.0; 6],
+            w_elastic_0: 1.0,
+            w_plastic_0: 0.0,
+            plastic_strain: 0.0,
+            eps_thermal: [0.0; 6],
+            eps_initial: [0.0; 6],
+        };
+
+        // 1-4: plastic_strain, w_plastic_0, eps_thermal, eps_initial
+        for case in 0..4 {
+            let snap = AnalyticalSnapshot::from_fields(
+                &ctx_base,
+                1.0,
+                1,
+                |xyz| {
+                    let mut gp = zero_gp(xyz);
+                    match case {
+                        0 => gp.plastic_strain = 1.0e-6,
+                        1 => gp.w_plastic_0 = 1.0e-6,
+                        2 => gp.eps_thermal[0] = 1.0e-6,
+                        _ => gp.eps_initial[0] = 1.0e-6,
+                    }
+                    gp
+                },
+                |_| [0.0; 3],
+            )?;
+            let err = dom.evaluate_interaction(&snap, StepMetadata { step_index: 0 });
+            assert!(matches!(err, Err(FractureError::MechanicalOnlyViolation(_))));
+            let res = dom.evaluate_all(&snap, StepMetadata { step_index: 0 })?;
+            assert!(matches!(
+                res.stations[0].interaction,
+                InteractionOutcome::Inapplicable(_)
+            ));
+        }
+
+        // 5: initial_stress_active
+        let mut ctx_init = ctx_base.clone();
+        ctx_init.initial_stress_active = true;
+        let dom_init = PreparedDomain::new(&ctx_init, cfg.clone())?;
+        let snap_clean = AnalyticalSnapshot::from_fields(&ctx_init, 1.0, 1, zero_gp, |_| [0.0; 3])?;
+        assert!(matches!(
+            dom_init.evaluate_interaction(&snap_clean, StepMetadata { step_index: 0 }),
+            Err(FractureError::MechanicalOnlyViolation(_))
+        ));
+        let res_init = dom_init.evaluate_all(&snap_clean, StepMetadata { step_index: 0 })?;
+        assert!(matches!(
+            res_init.stations[0].interaction,
+            InteractionOutcome::Inapplicable(_)
+        ));
+
+        // 6: InitialStateBaseline present
+        let baseline = InitialStateBaseline::capture(&ctx_base, &[1, 2], &snap_clean)?;
+        let mut cfg_base = cfg.clone();
+        cfg_base.residual = ResidualFormulation::InitialStateJ7J8 {
+            baseline: Some(baseline),
+            omit_j7_j8_front_elems: true,
+        };
+        let dom_b = PreparedDomain::new(&ctx_base, cfg_base)?;
+        assert!(matches!(
+            dom_b.evaluate_interaction(&snap_clean, StepMetadata { step_index: 0 }),
+            Err(FractureError::MechanicalOnlyViolation(_))
+        ));
+
+        // CombinedFaceTractionAndThermal
+        let mut ctx_cf = ctx_base.clone();
+        ctx_cf.crack_faces.push(CrackFaceLoad {
+            elem_label: 1,
+            face_idx: 2,
+            traction: TractionSpec::UniformPressure(10.0),
+            schedule: LoadSchedule::GlobalLoadFactor,
+        });
+        let dom_cf = PreparedDomain::new(&ctx_cf, cfg.clone())?;
+        let snap_th = AnalyticalSnapshot::from_fields(
+            &ctx_cf,
+            1.0,
+            1,
+            |xyz| {
+                let mut gp = zero_gp(xyz);
+                gp.eps_thermal[0] = 1.0e-5;
+                gp
+            },
+            |_| [0.0; 3],
+        )?;
+        assert!(matches!(
+            dom_cf.evaluate_j(&snap_th, StepMetadata { step_index: 0 }),
+            Err(FractureError::CombinedFaceTractionAndThermal { elem_label: 1, .. })
+        ));
+        assert!(matches!(
+            dom_cf.evaluate_interaction(&snap_th, StepMetadata { step_index: 0 }),
+            Err(FractureError::CombinedFaceTractionAndThermal { elem_label: 1, .. })
+        ));
+
+        // FiniteStrain rejection on evaluate_interaction
+        let mut cfg_fs = cfg;
+        cfg_fs.kinematics = KinematicsMode::FiniteStrain;
+        let dom_fs = PreparedDomain::new(&ctx_base, cfg_fs)?;
+        assert!(matches!(
+            dom_fs.evaluate_interaction(&snap_clean, StepMetadata { step_index: 0 }),
+            Err(FractureError::UnsupportedFiniteStrainCombination(
+                FiniteStrainConflict::InteractionIntegral
+            ))
+        ));
+
+        Ok(())
     }
 }

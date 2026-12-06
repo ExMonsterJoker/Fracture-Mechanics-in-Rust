@@ -15,3 +15,4 @@ pub use context::{
 pub use fieldcraft::{
     CrackFaceTractionSet, FieldCraftContext, apply_consistent_face_tractions,
 };
+pub(crate) use fieldcraft::quad_face_shape;
