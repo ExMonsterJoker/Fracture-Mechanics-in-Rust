@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "bm02_inclined_ellip45",
   "mesh_fixture": "bm01b_ellip_ac05_full",
-  "mesh_sha256": "5de3000acee093aa424132dccd62056aedb8446c9056acaa1786892393cfe2bd",
+  "mesh_sha256": "dcf931ebbb78fa8fe20613793aace026b1b4a8d59d18bbb467c6db8283b7de87",
   "warp3d_version": "18.5.0",
   "young": 200000.0,
   "poisson": 0.25,
@@ -19,19 +19,19 @@
       "station_index": 0,
       "phi_deg": 0.0,
       "ring_j": {},
-      "j_avg": 0.31535,
-      "k_i": 162.975,
-      "k_ii": 201.67499999999998,
-      "k_iii": -6.9885e-12
+      "j_avg": 0.315625,
+      "k_i": 163.0,
+      "k_ii": 201.875,
+      "k_iii": -5.84075e-11
     },
     {
-      "station_index": 12,
+      "station_index": 18,
       "phi_deg": 0.0,
       "ring_j": {},
-      "j_avg": 0.525675,
-      "k_i": 229.2,
-      "k_ii": -4.5577500000000004e-11,
-      "k_iii": -211.475
+      "j_avg": 0.5262249999999999,
+      "k_i": 229.375,
+      "k_ii": 1.46615e-11,
+      "k_iii": -211.5
     }
   ]
 }

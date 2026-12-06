@@ -2563,7 +2563,7 @@ fn main() -> Result<(), String> {
         250.0,
         5,
         6,
-        12,
+        18,
         1,
         1,
         1,
@@ -2571,7 +2571,7 @@ fn main() -> Result<(), String> {
         3,
         4,
         2.0,
-        1.20,
+        1.35,
         false,
     )?;
     generated.push(mirror_upper_to_full_y(
