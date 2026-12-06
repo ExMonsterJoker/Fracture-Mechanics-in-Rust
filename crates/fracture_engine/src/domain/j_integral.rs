@@ -8,6 +8,7 @@ use model::ElementKind;
 
 use crate::domain::q_field::{FrontQOrder, element_q_values};
 use crate::domain::rings::RingPlan;
+use crate::frame::curvature::{CurvatureFit, rotate_mat3_to_moving_triad};
 use crate::frame::front::CrackFront;
 use crate::frame::triad::LocalTriad;
 use crate::snapshot::context::{DomainSubsetCache, FractureContext};
@@ -15,11 +16,14 @@ use crate::{FractureError, Result};
 
 /// Integrate unnormalized small-strain mechanical domain integral `J_mech_bar`
 /// over `ring_plan.elements` in deterministic sorted `elem_label` and GP order.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_small_strain_j_mech_bar(
     ctx: &FractureContext,
     cache: &DomainSubsetCache,
     triad: &LocalTriad,
     front: &CrackFront,
+    curvature: &CurvatureFit,
+    front_local_segments: &[([f64; 3], [f64; 3])],
     ring_plan: &RingPlan,
     ring1_elements: &BTreeSet<u32>,
     front_q_order: FrontQOrder,
@@ -57,7 +61,8 @@ pub fn evaluate_small_strain_j_mech_bar(
 
         let q_min = q_elem.iter().copied().fold(f64::INFINITY, f64::min);
         let q_max = q_elem.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if (q_max - q_min).abs() <= 1e-15 {
+        let q_is_zero = q_max.abs() <= 1e-15 && q_min.abs() <= 1e-15;
+        if q_is_zero || ((q_max - q_min).abs() <= 1e-15 && matches!(curvature, CurvatureFit::Straight)) {
             continue;
         }
 
@@ -93,32 +98,101 @@ pub fn evaluate_small_strain_j_mech_bar(
                 )));
             }
 
-            let mut du_dx1 = [0.0_f64; 3];
-            let mut dq_dx = [0.0_f64; 3];
-            for (a, &dn) in shape.derivatives().iter().enumerate() {
-                let dn_dx0 = dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0];
-                let dn_dx1 = dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1];
-                let dn_dx2 = dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2];
-
-                du_dx1[0] += dn_dx0 * u_local[a][0];
-                du_dx1[1] += dn_dx0 * u_local[a][1];
-                du_dx1[2] += dn_dx0 * u_local[a][2];
-
-                dq_dx[0] += dn_dx0 * q_elem[a];
-                dq_dx[1] += dn_dx1 * q_elem[a];
-                dq_dx[2] += dn_dx2 * q_elem[a];
-            }
-
             let sig = triad.voigt_stress_to_local_mat3(&gp.sigma);
             let w_eff = gp.w_mech_0();
-            let j1 = -w_eff * dq_dx[0];
-            let mut j2 = 0.0_f64;
-            for j in 0..3 {
-                let sig_dq = sig[j][0] * dq_dx[0] + sig[j][1] * dq_dx[1] + sig[j][2] * dq_dx[2];
-                j2 += sig_dq * du_dx1[j];
-            }
+            if matches!(curvature, CurvatureFit::Straight) {
+                let mut du_dx1 = [0.0_f64; 3];
+                let mut dq_dx = [0.0_f64; 3];
+                for (a, &dn) in shape.derivatives().iter().enumerate() {
+                    let dn_dx0 = dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0];
+                    let dn_dx1 = dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1];
+                    let dn_dx2 = dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2];
 
-            j_mech_bar += (j1 + j2) * pt.weight * det_j;
+                    du_dx1[0] += dn_dx0 * u_local[a][0];
+                    du_dx1[1] += dn_dx0 * u_local[a][1];
+                    du_dx1[2] += dn_dx0 * u_local[a][2];
+
+                    dq_dx[0] += dn_dx0 * q_elem[a];
+                    dq_dx[1] += dn_dx1 * q_elem[a];
+                    dq_dx[2] += dn_dx2 * q_elem[a];
+                }
+
+                let j1 = -w_eff * dq_dx[0];
+                let mut j2 = 0.0_f64;
+                for j in 0..3 {
+                    let sig_dq = sig[j][0] * dq_dx[0] + sig[j][1] * dq_dx[1] + sig[j][2] * dq_dx[2];
+                    j2 += sig_dq * du_dx1[j];
+                }
+
+                j_mech_bar += (j1 + j2) * pt.weight * det_j;
+            } else {
+                let mut xyz_gp_local = [0.0_f64; 3];
+                let mut q_gp = 0.0_f64;
+                for (a, &ni) in shape.values().iter().enumerate() {
+                    xyz_gp_local[0] += ni * xyz_local[a][0];
+                    xyz_gp_local[1] += ni * xyz_local[a][1];
+                    xyz_gp_local[2] += ni * xyz_local[a][2];
+                    q_gp += ni * q_elem[a];
+                }
+
+                let mut grad_u = [[0.0_f64; 3]; 3];
+                let mut dq_dx = [0.0_f64; 3];
+                for (a, &dn) in shape.derivatives().iter().enumerate() {
+                    let dn_dx = [
+                        dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0],
+                        dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1],
+                        dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2],
+                    ];
+                    for i in 0..3 {
+                        for k in 0..3 {
+                            grad_u[i][k] += dn_dx[k] * u_local[a][i];
+                        }
+                    }
+                    dq_dx[0] += dn_dx[0] * q_elem[a];
+                    dq_dx[1] += dn_dx[1] * q_elem[a];
+                    dq_dx[2] += dn_dx[2] * q_elem[a];
+                }
+
+                let (x_signed, phi, kappa_local) =
+                    curvature.project_local(xyz_gp_local, front_local_segments);
+                let kappa_over_h3 = if kappa_local == 0.0 {
+                    0.0
+                } else {
+                    let h3 = 1.0 + kappa_local * x_signed;
+                    if !h3.is_finite() || h3 <= 1.0e-12 {
+                        return Err(FractureError::DegenerateFront(format!(
+                            "degenerate curvilinear metric h3={h3:.3e} (kappa={kappa_local:.3e}, x_signed={x_signed:.3e}) in element {elem_label}"
+                        )));
+                    }
+                    kappa_local / h3
+                };
+
+                let (s_phi, c_phi) = phi.sin_cos();
+                let dq_tilde = [
+                    c_phi * dq_dx[0] + s_phi * dq_dx[2],
+                    dq_dx[1],
+                    -s_phi * dq_dx[0] + c_phi * dq_dx[2],
+                ];
+                let sig_tilde = rotate_mat3_to_moving_triad(sig, c_phi, s_phi);
+                let grad_u_tilde = rotate_mat3_to_moving_triad(grad_u, c_phi, s_phi);
+
+                let j1 = -w_eff * dq_tilde[0];
+                let mut j2 = 0.0_f64;
+                for j in 0..3 {
+                    let sig_dq = sig_tilde[j][0] * dq_tilde[0]
+                        + sig_tilde[j][1] * dq_tilde[1]
+                        + sig_tilde[j][2] * dq_tilde[2];
+                    j2 += sig_dq * grad_u_tilde[j][0];
+                }
+                let j_curv = kappa_over_h3
+                    * q_gp
+                    * (sig_tilde[0][2] * grad_u_tilde[0][2]
+                        + sig_tilde[1][2] * grad_u_tilde[1][2]
+                        + sig_tilde[2][2] * grad_u_tilde[2][2]
+                        - w_eff);
+
+                j_mech_bar += (j1 + j2 + j_curv) * pt.weight * det_j;
+            }
         }
     }
 

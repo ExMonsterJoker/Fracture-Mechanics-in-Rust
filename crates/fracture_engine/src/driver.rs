@@ -488,6 +488,11 @@ impl PreparedDomain {
         snap: &dyn GaussPointSnapshot,
         meta: StepMetadata,
     ) -> Result<FractureStepResult> {
+        if self.config.kinematics == KinematicsMode::FiniteStrain {
+            return Err(FractureError::UnsupportedFiniteStrainCombination(
+                FiniteStrainConflict::InteractionIntegral,
+            ));
+        }
         let cache = DomainSubsetCache::populate(&self.ctx, &self.halo_elements, snap)?;
         let mut step_res = self.evaluate_j_with_cache(&cache, meta)?;
 
@@ -598,6 +603,8 @@ impl PreparedDomain {
                     cache,
                     &st.triad,
                     &self.front,
+                    &st.curvature,
+                    &st.front_local_segments,
                     plan,
                     &st.ring1_elements,
                     st.front_q_order,
@@ -607,6 +614,8 @@ impl PreparedDomain {
                     cache,
                     &st.triad,
                     &self.front,
+                    &st.curvature,
+                    &st.front_local_segments,
                     plan,
                     &st.ring1_elements,
                     st.front_q_order,
@@ -1095,12 +1104,18 @@ mod tests {
             Err(FractureError::CombinedFaceTractionAndThermal { elem_label: 1, .. })
         ));
 
-        // FiniteStrain rejection on evaluate_interaction
+        // FiniteStrain rejection on evaluate_interaction and evaluate_all
         let mut cfg_fs = cfg;
         cfg_fs.kinematics = KinematicsMode::FiniteStrain;
         let dom_fs = PreparedDomain::new(&ctx_base, cfg_fs)?;
         assert!(matches!(
             dom_fs.evaluate_interaction(&snap_clean, StepMetadata { step_index: 0 }),
+            Err(FractureError::UnsupportedFiniteStrainCombination(
+                FiniteStrainConflict::InteractionIntegral
+            ))
+        ));
+        assert!(matches!(
+            dom_fs.evaluate_all(&snap_clean, StepMetadata { step_index: 0 }),
             Err(FractureError::UnsupportedFiniteStrainCombination(
                 FiniteStrainConflict::InteractionIntegral
             ))

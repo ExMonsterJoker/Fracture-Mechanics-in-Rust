@@ -10,6 +10,7 @@ use model::ElementKind;
 
 use crate::domain::q_field::{FrontQOrder, element_q_values};
 use crate::domain::rings::RingPlan;
+use crate::frame::curvature::CurvatureFit;
 use crate::frame::front::CrackFront;
 use crate::frame::triad::LocalTriad;
 use crate::snapshot::context::{DomainSubsetCache, FractureContext};
@@ -40,6 +41,8 @@ pub fn evaluate_small_strain_j_face_bar(
     cache: &DomainSubsetCache,
     triad: &LocalTriad,
     front: &CrackFront,
+    curvature: &CurvatureFit,
+    front_local_segments: &[([f64; 3], [f64; 3])],
     ring_plan: &RingPlan,
     ring1_elements: &BTreeSet<u32>,
     front_q_order: FrontQOrder,
@@ -183,15 +186,34 @@ pub fn evaluate_small_strain_j_face_bar(
                     }
 
                     let mut du_dx1 = [0.0_f64; 3];
+                    let mut du_dx3 = [0.0_f64; 3];
                     for (a, &dn) in shape.derivatives().iter().enumerate() {
                         let dn_dx0 =
                             dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0];
                         du_dx1[0] += dn_dx0 * u_local[a][0];
                         du_dx1[1] += dn_dx0 * u_local[a][1];
                         du_dx1[2] += dn_dx0 * u_local[a][2];
+
+                        if !matches!(curvature, CurvatureFit::Straight) {
+                            let dn_dx2 = dn[0] * jac_inv[0][2]
+                                + dn[1] * jac_inv[1][2]
+                                + dn[2] * jac_inv[2][2];
+                            du_dx3[0] += dn_dx2 * u_local[a][0];
+                            du_dx3[1] += dn_dx2 * u_local[a][1];
+                            du_dx3[2] += dn_dx2 * u_local[a][2];
+                        }
                     }
 
-                    let t_dot_du = t_l[0] * du_dx1[0] + t_l[1] * du_dx1[1] + t_l[2] * du_dx1[2];
+                    let t_dot_du = if matches!(curvature, CurvatureFit::Straight) {
+                        t_l[0] * du_dx1[0] + t_l[1] * du_dx1[1] + t_l[2] * du_dx1[2]
+                    } else {
+                        let xyz_l = triad.point_to_local(xyz_g);
+                        let (_, phi, _) = curvature.project_local(xyz_l, front_local_segments);
+                        let (s_phi, c_phi) = phi.sin_cos();
+                        t_l[0] * (du_dx1[0] * c_phi + du_dx3[0] * s_phi)
+                            + t_l[1] * (du_dx1[1] * c_phi + du_dx3[1] * s_phi)
+                            + t_l[2] * (du_dx1[2] * c_phi + du_dx3[2] * s_phi)
+                    };
                     j_face_bar += -t_dot_du * gp_q * area_jac * w_xi * w_eta;
                 }
             }
@@ -353,6 +375,8 @@ mod tests {
             &cache,
             &triad,
             &front,
+            &CurvatureFit::Straight,
+            &[],
             &ring_plan,
             &BTreeSet::from([1]),
             FrontQOrder::Linear,
@@ -379,6 +403,8 @@ mod tests {
             &cache,
             &triad,
             &front,
+            &CurvatureFit::Straight,
+            &[],
             &ring_plan_bad,
             &BTreeSet::from([1]),
             FrontQOrder::Linear,

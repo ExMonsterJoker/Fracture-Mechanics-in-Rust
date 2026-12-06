@@ -633,8 +633,12 @@ fn populate_williams_plus_t_snapshot(
     // Align the constant T-stress field with the middle station's triad on curved tubes
     // so div(sigma^T) = 0 and eps^T = sym(grad u^T) hold identically everywhere.
     let phi_ref = if let Some(cap_r) = radius_curv {
-        let z_mid = 2.0_f64; // z_len = 4.0 -> mid = 2.0
-        z_mid / cap_r
+        let mid_node = fixture.front_nodes[fixture.front_nodes.len() / 2];
+        let mid_unrot = fem::rotation::apply(
+            &fem::rotation::transpose(rot),
+            &fixture.ctx.nodes[&mid_node],
+        );
+        mid_unrot[2].atan2(mid_unrot[0] + cap_r)
     } else {
         0.0
     };
@@ -1109,4 +1113,213 @@ fn bm01a_face_traction_j_face_i_face_and_guards() {
         dom.evaluate_j(&snap_th, StepMetadata { step_index: 0 }),
         Err(FractureError::CombinedFaceTractionAndThermal { .. })
     ));
+}
+
+#[test]
+fn bm01a_curved_r100_pure_uniform_t_stress() {
+    let rot_0 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let rot_3d = rotation_matrix_euler(37.0, -22.0, 61.0);
+    let r_curv = 100.0_f64;
+    let curved_radii = [1.2, 1.36, 1.52, 1.68, 1.84, 2.0];
+    let t_11 = -120.0_f64;
+    let e33_prescribed = 2.0e-4_f64;
+    let t_33_exact = E * e33_prescribed + NU * t_11; // 40.0 - 36.0 = +4.0 MPa
+    let sif_tol = 1.0e-3 * t_11.abs() * (std::f64::consts::PI * 2.0).sqrt();
+
+    let mut summary_t11 = [0.0_f64; 2];
+    let mut summary_t33 = [0.0_f64; 2];
+
+    for (idx, rot) in [rot_0, rot_3d].iter().enumerate() {
+        let fix = build_hex20_tube_with_radii(
+            6,
+            24,
+            4,
+            2.0,
+            Some(&curved_radii),
+            1.0,
+            Some(r_curv),
+            rot,
+        );
+        let snap = populate_williams_plus_t_snapshot(
+            &fix,
+            rot,
+            Some(r_curv),
+            0.0,
+            0.0,
+            0.0,
+            t_11,
+            e33_prescribed,
+        );
+        let cfg = DomainConfig {
+            front_nodes: fix.front_nodes.clone(),
+            closed_loop: false,
+            front_order: FrontOrder::Quadratic,
+            crack_plane_normal: rotate_vec(rot, [0.0, 1.0, 0.0]),
+            advance_hint: AdvanceHint::AwayFromPoint(rotate_vec(rot, [-r_curv, 0.0, 0.0])),
+            curvature_mode: CurvatureMode::Circular,
+            q_profile: QProfile::PointwiseStation {
+                style: fracture_engine::PointwiseStyle::SingleStation(2),
+                order: fracture_engine::FrontQOrder::Quadratic,
+                include_midside_stations: false,
+            },
+            min_ring: 1,
+            max_ring: 5,
+            summary_ring_range: (2, 5),
+            symmetry: SymmetryPlane::None,
+            kinematics: KinematicsMode::SmallStrain,
+            plane_constraint: PlaneConstraint::PlaneStrain,
+            residual: ResidualFormulation::None,
+            include_j_therm: false,
+            box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+            ..DomainConfig::default()
+        };
+        let dom = PreparedDomain::new(&fix.ctx, cfg).unwrap();
+        let res1 = dom
+            .evaluate_all(&snap, StepMetadata { step_index: 0 })
+            .unwrap();
+        let res2 = dom
+            .evaluate_all(&snap, StepMetadata { step_index: 0 })
+            .unwrap();
+        assert_eq!(res1, res2, "curved R=100 T-stress must be 0-ULP deterministic");
+
+        let InteractionOutcome::Computed(int_res) = &res1.stations[0].interaction else {
+            panic!("expected Computed interaction outcome");
+        };
+
+        assert!(
+            (int_res.t_11 - t_11).abs() / t_11.abs() < 5.0e-4,
+            "rot[{idx}] summary T_11={} expected {t_11}",
+            int_res.t_11
+        );
+        assert!(
+            (int_res.t_33 - t_33_exact).abs() / t_33_exact.abs() < 5.0e-4,
+            "rot[{idx}] summary T_33={} expected {t_33_exact}",
+            int_res.t_33
+        );
+        assert!(int_res.k_i.abs() < sif_tol, "rot[{idx}] spurious K_I={}", int_res.k_i);
+        assert!(int_res.k_ii.abs() < sif_tol, "rot[{idx}] spurious K_II={}", int_res.k_ii);
+        assert!(int_res.k_iii.abs() < sif_tol, "rot[{idx}] spurious K_III={}", int_res.k_iii);
+
+        let mut t11_min = f64::INFINITY;
+        let mut t11_max = f64::NEG_INFINITY;
+        let mut t33_min = f64::INFINITY;
+        let mut t33_max = f64::NEG_INFINITY;
+        for r in int_res.rings.iter().filter(|r| r.ring >= 2 && r.ring <= 5) {
+            assert!(
+                (r.t_11 - t_11).abs() / t_11.abs() < 5.0e-4,
+                "rot[{idx}] ring {} T_11={} expected {t_11}",
+                r.ring,
+                r.t_11
+            );
+            assert!(
+                (r.t_33 - t_33_exact).abs() / t_33_exact.abs() < 5.0e-4,
+                "rot[{idx}] ring {} T_33={} expected {t_33_exact}",
+                r.ring,
+                r.t_33
+            );
+            assert!(r.k_i.abs() < sif_tol, "rot[{idx}] ring {} K_I={}", r.ring, r.k_i);
+            assert!(r.k_ii.abs() < sif_tol, "rot[{idx}] ring {} K_II={}", r.ring, r.k_ii);
+            assert!(r.k_iii.abs() < sif_tol, "rot[{idx}] ring {} K_III={}", r.ring, r.k_iii);
+            t11_min = t11_min.min(r.t_11);
+            t11_max = t11_max.max(r.t_11);
+            t33_min = t33_min.min(r.t_33);
+            t33_max = t33_max.max(r.t_33);
+        }
+        assert!(
+            (t11_max - t11_min) / t_11.abs() < 1.0e-4,
+            "rot[{idx}] T_11 ring spread >= 0.01%"
+        );
+        assert!(
+            (t33_max - t33_min) / t_33_exact.abs() < 1.0e-4,
+            "rot[{idx}] T_33 ring spread >= 0.01%"
+        );
+
+        summary_t11[idx] = int_res.t_11;
+        summary_t33[idx] = int_res.t_33;
+    }
+
+    assert!(
+        (summary_t11[1] - summary_t11[0]).abs() / t_11.abs() < 1.0e-4,
+        "3D rotation invariance failed for T_11"
+    );
+    assert!(
+        (summary_t33[1] - summary_t33[0]).abs() / t_33_exact.abs() < 1.0e-4,
+        "3D rotation invariance failed for T_33"
+    );
+
+    // Case B: Rigid-body rotation about circle center (-R, 0, 0) on R=100mm, r=1.2..2.0mm
+    let fix_rb = build_hex20_tube_with_radii(
+        6,
+        24,
+        4,
+        2.0,
+        Some(&curved_radii),
+        1.0,
+        Some(r_curv),
+        &rot_0,
+    );
+    let omega = 1.0e-3_f64;
+    let snap_rb = AnalyticalSnapshot::from_fields(
+        &fix_rb.ctx,
+        1.0,
+        1,
+        |xyz| GaussPointData {
+            xyz_ref: xyz,
+            f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            sigma: [0.0; 6],
+            w_elastic_0: 0.0,
+            w_plastic_0: 0.0,
+            plastic_strain: 0.0,
+            eps_thermal: [0.0; 6],
+            eps_initial: [0.0; 6],
+        },
+        |xyz| [-omega * xyz[2], 0.0, omega * (xyz[0] + r_curv)],
+    )
+    .unwrap();
+    let cfg_rb = DomainConfig {
+        front_nodes: fix_rb.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: [0.0, 1.0, 0.0],
+        advance_hint: AdvanceHint::AwayFromPoint([-r_curv, 0.0, 0.0]),
+        curvature_mode: CurvatureMode::Circular,
+        q_profile: QProfile::PointwiseStation {
+            style: fracture_engine::PointwiseStyle::SingleStation(2),
+            order: fracture_engine::FrontQOrder::Quadratic,
+            include_midside_stations: false,
+        },
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+    let dom_rb = PreparedDomain::new(&fix_rb.ctx, cfg_rb).unwrap();
+    let res_rb = dom_rb
+        .evaluate_all(&snap_rb, StepMetadata { step_index: 0 })
+        .unwrap();
+    let InteractionOutcome::Computed(int_rb) = &res_rb.stations[0].interaction else {
+        panic!("expected Computed interaction outcome");
+    };
+    assert!(int_rb.k_i.abs() < 1.0e-10, "RB K_I={}", int_rb.k_i);
+    assert!(int_rb.k_ii.abs() < 1.0e-10, "RB K_II={}", int_rb.k_ii);
+    assert!(int_rb.k_iii.abs() < 1.0e-10, "RB K_III={}", int_rb.k_iii);
+    let e33_rb = res_rb.stations[0].e33;
+    let t11_from_e33 = (E / (1.0 - NU * NU)) * (NU * e33_rb);
+    let t33_from_e33 = E * e33_rb + NU * t11_from_e33;
+    assert!(
+        (int_rb.t_11 - t11_from_e33).abs() < 1.0e-10,
+        "RB T_11={} vs e33-only {t11_from_e33}",
+        int_rb.t_11
+    );
+    assert!(
+        (int_rb.t_33 - t33_from_e33).abs() < 1.0e-10,
+        "RB T_33={} vs e33-only {t33_from_e33}",
+        int_rb.t_33
+    );
 }

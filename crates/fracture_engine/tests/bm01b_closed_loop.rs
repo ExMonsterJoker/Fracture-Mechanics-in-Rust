@@ -265,16 +265,17 @@ fn bm01b_penny_crack_mode1_sneddon_and_exact_curvature() {
             "nu={nu} station {} energy consistency err={ec_err:.4e} >= 0.5%",
             st.station_index
         );
-        // On the coarse ns=6 bm01b_penny mesh, WARP3D 18.5.0 produces T_11 = -81.46 MPa
-        // at nu=0.30 due to angular discretization; verify < 0.5% parity with WARP3D here
-        // (exact Wang 2004 T_11 = -(1+2*nu)/2 * sigma_0 is verified on bm01b_penny_tstress).
-        let t11_warp_err = (int_res.t_11 - warp3d_t11).abs() / warp3d_t11.abs();
+        // On the coarse ns=6 bm01b_penny mesh, WARP3D 18.5.0 (fixed-triad) produces
+        // T_11 = -81.46 MPa at nu=0.30, whereas curvilinear I_extra moves T_11 closer
+        // to exact Wang (2004) T_11 = -(1+2*nu)/2 * sigma_0 = -80.00 MPa (within 1.5%;
+        // exact < 0.5% Wang 2004 parity is verified on bm01b_penny_tstress).
+        let t11_wang = -0.5 * (1.0 + 2.0 * nu) * SIGMA_0;
         assert!(
-            t11_warp_err < 0.005,
-            "nu={nu} station {} T_11={} expected WARP3D {warp3d_t11} (err={:.4}%)",
+            (int_res.t_11 - t11_wang).abs() < (warp3d_t11 - t11_wang).abs()
+                && (int_res.t_11 - t11_wang).abs() / t11_wang.abs() < 0.015,
+            "nu={nu} station {} T_11={} expected closer to Wang {t11_wang} than WARP3D {warp3d_t11}",
             st.station_index,
             int_res.t_11,
-            100.0 * t11_warp_err
         );
         let t11_ring_vals: Vec<f64> = int_res
             .rings

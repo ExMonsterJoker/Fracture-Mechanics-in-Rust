@@ -48,6 +48,127 @@ impl CurvatureFit {
             | Self::QuarticPoly { kappa, .. } => kappa,
         }
     }
+
+    /// Project `point_local` orthogonally onto the crack front described by `self`
+    /// and `front_local_segments`, returning `(x_signed, phi, kappa_local)`.
+    pub fn project_local(
+        &self,
+        point_local: [f64; 3],
+        front_local_segments: &[([f64; 3], [f64; 3])],
+    ) -> (f64, f64, f64) {
+        let [px, _, pz] = point_local;
+        match *self {
+            Self::Straight => {
+                if front_local_segments.is_empty() {
+                    (px, 0.0, 0.0)
+                } else {
+                    let mut best_seg = front_local_segments[0];
+                    let mut best_dist_sq = f64::INFINITY;
+                    for &(p0, p1) in front_local_segments {
+                        let mx = 0.5 * (p0[0] + p1[0]);
+                        let mz = 0.5 * (p0[2] + p1[2]);
+                        let d_sq = (px - mx).powi(2) + (pz - mz).powi(2);
+                        if d_sq < best_dist_sq {
+                            best_dist_sq = d_sq;
+                            best_seg = (p0, p1);
+                        }
+                    }
+                    let (p0, p1) = if best_seg.1[2] >= best_seg.0[2] {
+                        best_seg
+                    } else {
+                        (best_seg.1, best_seg.0)
+                    };
+                    let dx = p1[0] - p0[0];
+                    let dz = p1[2] - p0[2];
+                    let len = dx.hypot(dz);
+                    if len <= 1.0e-15 {
+                        (px, 0.0, 0.0)
+                    } else {
+                        let x_s = ((px - p0[0]) * dz - (pz - p0[2]) * dx) / len;
+                        let phi = (-dx).atan2(dz);
+                        (x_s, phi, 0.0)
+                    }
+                }
+            }
+            Self::Circle {
+                center_xz: [x_c, z_c],
+                radius,
+                kappa,
+            } => {
+                let d1 = px - x_c;
+                let d2 = pz - z_c;
+                let dist = d1.hypot(d2);
+                if x_c <= 0.0 {
+                    (dist - radius, d2.atan2(d1), kappa)
+                } else {
+                    (radius - dist, (-d2).atan2(-d1), kappa)
+                }
+            }
+            Self::QuadraticPoly {
+                coeffs: [a, b, c], ..
+            } => newton_poly_projection(px, pz, |z| {
+                let g = (a * z + b) * z + c;
+                let gp = 2.0 * a * z + b;
+                let gpp = 2.0 * a;
+                (g, gp, gpp)
+            }),
+            Self::QuarticPoly {
+                coeffs: [a, b, c, d, e],
+                ..
+            } => newton_poly_projection(px, pz, |z| {
+                let g = (((a * z + b) * z + c) * z + d) * z + e;
+                let gp = ((4.0 * a * z + 3.0 * b) * z + 2.0 * c) * z + d;
+                let gpp = (12.0 * a * z + 6.0 * b) * z + 2.0 * c;
+                (g, gp, gpp)
+            }),
+        }
+    }
+}
+
+fn newton_poly_projection(
+    px: f64,
+    pz: f64,
+    eval: impl Fn(f64) -> (f64, f64, f64),
+) -> (f64, f64, f64) {
+    let mut z = pz;
+    for _ in 0..15 {
+        let (g, gp, gpp) = eval(z);
+        let f = (z - pz) + (g - px) * gp;
+        let fp = 1.0 + gp * gp + (g - px) * gpp;
+        if fp.abs() <= 1.0e-20 {
+            break;
+        }
+        let dz = f / fp;
+        z -= dz;
+        if dz.abs() <= 1.0e-13 * (1.0 + z.abs()) {
+            break;
+        }
+    }
+    let (x_star, gp, gpp) = eval(z);
+    let denom = (1.0 + gp * gp).sqrt();
+    let x_signed = ((px - x_star) - gp * (pz - z)) / denom;
+    let phi = (-gp).atan();
+    let kappa_local = -gpp / (denom * denom * denom);
+    (x_signed, phi, kappa_local)
+}
+
+/// Rotate a 3x3 tensor `m` from station Cartesian `(X_1, X_2, X_3)` into the moving
+/// curvilinear triad `(e1_tilde, e2_tilde, e3_tilde)` via `R * m * R^T`, where
+/// `e1_tilde = (cos phi, 0, sin phi)`, `e2_tilde = (0, 1, 0)`, `e3_tilde = (-sin phi, 0, cos phi)`.
+pub fn rotate_mat3_to_moving_triad(m: [[f64; 3]; 3], c: f64, s: f64) -> [[f64; 3]; 3] {
+    let mut t = [[0.0_f64; 3]; 3];
+    for j in 0..3 {
+        t[0][j] = c * m[0][j] + s * m[2][j];
+        t[1][j] = m[1][j];
+        t[2][j] = -s * m[0][j] + c * m[2][j];
+    }
+    let mut out = [[0.0_f64; 3]; 3];
+    for i in 0..3 {
+        out[i][0] = t[i][0] * c + t[i][2] * s;
+        out[i][1] = t[i][1];
+        out[i][2] = -t[i][0] * s + t[i][2] * c;
+    }
+    out
 }
 
 /// Fit crack-front curvature from local `(X_1, X_3)` coordinates of neighboring front nodes.
