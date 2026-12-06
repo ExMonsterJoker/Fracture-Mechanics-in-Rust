@@ -11,6 +11,7 @@ pub struct PolarPoint {
     pub x_signed: f64,
     pub y_local: f64,
     pub phi: f64,
+    pub kappa_local: f64,
 }
 
 /// Project `point_local` orthogonally onto the crack front described by `curvature`
@@ -22,72 +23,7 @@ pub fn polar_coords(
 ) -> Result<PolarPoint> {
     let [px, py, pz] = point_local;
     let y_local = py;
-
-    let (x_signed, phi) = match *curvature {
-        CurvatureFit::Straight => {
-            if front_local_segments.is_empty() {
-                (px, 0.0)
-            } else {
-                let mut best_seg = front_local_segments[0];
-                let mut best_dist_sq = f64::INFINITY;
-                for &(p0, p1) in front_local_segments {
-                    let mx = 0.5 * (p0[0] + p1[0]);
-                    let mz = 0.5 * (p0[2] + p1[2]);
-                    let d_sq = (px - mx).powi(2) + (pz - mz).powi(2);
-                    if d_sq < best_dist_sq {
-                        best_dist_sq = d_sq;
-                        best_seg = (p0, p1);
-                    }
-                }
-                let (p0, p1) = if best_seg.1[2] >= best_seg.0[2] {
-                    best_seg
-                } else {
-                    (best_seg.1, best_seg.0)
-                };
-                let dx = p1[0] - p0[0];
-                let dz = p1[2] - p0[2];
-                let len = dx.hypot(dz);
-                if len <= 1.0e-15 {
-                    (px, 0.0)
-                } else {
-                    let x_s = ((px - p0[0]) * dz - (pz - p0[2]) * dx) / len;
-                    let phi = (-dx).atan2(dz);
-                    (x_s, phi)
-                }
-            }
-        }
-        CurvatureFit::Circle {
-            center_xz: [x_c, z_c],
-            radius,
-            ..
-        } => {
-            let d1 = px - x_c;
-            let d2 = pz - z_c;
-            let dist = d1.hypot(d2);
-            if x_c <= 0.0 {
-                (dist - radius, d2.atan2(d1))
-            } else {
-                (radius - dist, (-d2).atan2(-d1))
-            }
-        }
-        CurvatureFit::QuadraticPoly {
-            coeffs: [a, b, c], ..
-        } => newton_poly_projection(px, pz, |z| {
-            let g = (a * z + b) * z + c;
-            let gp = 2.0 * a * z + b;
-            let gpp = 2.0 * a;
-            (g, gp, gpp)
-        }),
-        CurvatureFit::QuarticPoly {
-            coeffs: [a, b, c, d, e],
-            ..
-        } => newton_poly_projection(px, pz, |z| {
-            let g = (((a * z + b) * z + c) * z + d) * z + e;
-            let gp = ((4.0 * a * z + 3.0 * b) * z + 2.0 * c) * z + d;
-            let gpp = (12.0 * a * z + 6.0 * b) * z + 2.0 * c;
-            (g, gp, gpp)
-        }),
-    };
+    let (x_signed, phi, kappa_local) = curvature.project_local(point_local, front_local_segments);
 
     let r = x_signed.hypot(y_local);
     if !r.is_finite() || r <= 1.0e-15 {
@@ -103,33 +39,8 @@ pub fn polar_coords(
         x_signed,
         y_local,
         phi,
+        kappa_local,
     })
-}
-
-fn newton_poly_projection(
-    px: f64,
-    pz: f64,
-    eval: impl Fn(f64) -> (f64, f64, f64),
-) -> (f64, f64) {
-    let mut z = pz;
-    for _ in 0..15 {
-        let (g, gp, gpp) = eval(z);
-        let f = (z - pz) + (g - px) * gp;
-        let fp = 1.0 + gp * gp + (g - px) * gpp;
-        if fp.abs() <= 1.0e-20 {
-            break;
-        }
-        let dz = f / fp;
-        z -= dz;
-        if dz.abs() <= 1.0e-13 * (1.0 + z.abs()) {
-            break;
-        }
-    }
-    let (x_star, gp, _) = eval(z);
-    let base = (px - x_star).hypot(pz - z);
-    let x_signed = if px >= x_star { base } else { -base };
-    let phi = (-gp).atan();
-    (x_signed, phi)
 }
 
 #[cfg(test)]
@@ -149,6 +60,8 @@ mod tests {
             let p = polar_coords([px, py, 1.0], &CurvatureFit::Straight, &[])?;
             assert!((p.r - exp_r).abs() < 1e-13);
             assert!((p.theta - exp_theta).abs() < 1e-13);
+            assert_eq!(p.phi, 0.0);
+            assert_eq!(p.kappa_local, 0.0);
         }
 
         // Convex circle R = 100 centered at (-100, 0)
@@ -168,6 +81,8 @@ mod tests {
         let p = polar_coords(pt, &circle_convex, &[])?;
         assert!((p.r - r_pt).abs() < 1e-12);
         assert!((p.theta - theta_pt).abs() < 1e-12);
+        assert!((p.phi - phi).abs() < 1e-12);
+        assert!((p.kappa_local - 1.0 / r_curv).abs() < 1e-14);
 
         // Concave circle R = 100 centered at (+100, 0)
         let circle_concave = CurvatureFit::Circle {
@@ -180,6 +95,8 @@ mod tests {
         let pc = polar_coords(pt_c, &circle_concave, &[])?;
         assert!((pc.r - r_pt).abs() < 1e-12);
         assert!((pc.theta - theta_pt).abs() < 1e-12);
+        assert!((pc.phi + phi).abs() < 1e-12);
+        assert!((pc.kappa_local + 1.0 / r_curv).abs() < 1e-14);
 
         // Quadratic parabola x = -0.01 * z^2
         let quad = CurvatureFit::QuadraticPoly {
@@ -189,6 +106,21 @@ mod tests {
         let pq = polar_coords([0.5, 0.5, 0.0], &quad, &[])?;
         assert!((pq.r - (0.5_f64).hypot(0.5)).abs() < 1e-12);
         assert!((pq.theta - 0.25 * PI).abs() < 1e-12);
+        assert!((pq.phi).abs() < 1e-12);
+        assert!((pq.kappa_local - 0.02).abs() < 1e-12);
+
+        // Off-origin point on quadratic parabola: z_star = 5.0, gp = -0.1, gpp = -0.02
+        let z_s = 5.0_f64;
+        let gp_s = -0.02 * z_s;
+        let denom_s = (1.0 + gp_s * gp_s).sqrt();
+        let pq_off = polar_coords(
+            [-0.01 * z_s * z_s + 0.3 / denom_s, 0.4, z_s - 0.3 * gp_s / denom_s],
+            &quad,
+            &[],
+        )?;
+        assert!((pq_off.r - 0.5).abs() < 1e-12);
+        assert!((pq_off.phi - (-gp_s).atan()).abs() < 1e-12);
+        assert!((pq_off.kappa_local - 0.02 / denom_s.powi(3)).abs() < 1e-12);
 
         // Quartic polynomial x = -0.005 * z^2
         let quart = CurvatureFit::QuarticPoly {

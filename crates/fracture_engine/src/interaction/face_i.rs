@@ -216,16 +216,22 @@ pub fn evaluate_interaction_face_bar(
 
                     let t_g = cf.traction.evaluate_traction(xyz_g, n_hat_g).map(|c| c * scale);
                     let t_l = triad.vector_to_local(t_g);
-                    let t_norm = norm(t_l);
-                    if gp_q.abs() > 1e-15 && t_l[0].abs() > 1.0e-12 * t_norm.max(1.0) {
+                    let polar = polar_coords(xyz_l, curvature, front_local_segments)?;
+                    let (s_phi, c_phi) = polar.phi.sin_cos();
+                    let t_tilde = [
+                        c_phi * t_l[0] + s_phi * t_l[2],
+                        t_l[1],
+                        -s_phi * t_l[0] + c_phi * t_l[2],
+                    ];
+                    let t_norm = norm(t_tilde);
+                    if gp_q.abs() > 1e-15 && t_tilde[0].abs() > 1.0e-12 * t_norm.max(1.0) {
                         return Err(FractureError::UnsupportedTangentialTractionInTStress {
                             elem_label: cf.elem_label,
                             face_idx: cf.face_idx,
-                            tangential_norm: t_l[0].abs(),
+                            tangential_norm: t_tilde[0].abs(),
                         });
                     }
 
-                    let polar = polar_coords(xyz_l, curvature, front_local_segments)?;
                     let theta = if on_top_face {
                         polar.theta.abs()
                     } else {
@@ -235,9 +241,9 @@ pub fn evaluate_interaction_face_bar(
 
                     for mode in ALL_AUX_MODES {
                         let aux = eval_aux_field(mode, polar.r, theta, young, poisson, plane_constraint);
-                        let t_dot_du = t_l[0] * aux.du_dx1[0]
-                            + t_l[1] * aux.du_dx1[1]
-                            + t_l[2] * aux.du_dx1[2];
+                        let t_dot_du = t_tilde[0] * aux.du_dx1[0]
+                            + t_tilde[1] * aux.du_dx1[1]
+                            + t_tilde[2] * aux.du_dx1[2];
                         i_face_bar[mode as usize] += -t_dot_du * gp_q * d_area;
                     }
                 }

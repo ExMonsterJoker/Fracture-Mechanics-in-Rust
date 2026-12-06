@@ -8,7 +8,7 @@ use model::ElementKind;
 
 use crate::domain::q_field::{FrontQOrder, element_q_values};
 use crate::domain::rings::RingPlan;
-use crate::frame::curvature::CurvatureFit;
+use crate::frame::curvature::{CurvatureFit, rotate_mat3_to_moving_triad};
 use crate::frame::front::CrackFront;
 use crate::frame::triad::LocalTriad;
 use crate::interaction::aux_fields::{ALL_AUX_MODES, eval_aux_field};
@@ -71,7 +71,8 @@ pub fn evaluate_interaction_bar(
 
         let q_min = q_elem.iter().copied().fold(f64::INFINITY, f64::min);
         let q_max = q_elem.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if (q_max - q_min).abs() <= 1e-15 {
+        let q_is_zero = q_max.abs() <= 1e-15 && q_min.abs() <= 1e-15;
+        if q_is_zero || ((q_max - q_min).abs() <= 1e-15 && matches!(curvature, CurvatureFit::Straight)) {
             continue;
         }
 
@@ -88,10 +89,12 @@ pub fn evaluate_interaction_bar(
             };
 
             let mut xyz_gp_local = [0.0_f64; 3];
+            let mut q_gp = 0.0_f64;
             for (a, &ni) in shape.values().iter().enumerate() {
                 xyz_gp_local[0] += ni * xyz_local[a][0];
                 xyz_gp_local[1] += ni * xyz_local[a][1];
                 xyz_gp_local[2] += ni * xyz_local[a][2];
+                q_gp += ni * q_elem[a];
             }
 
             let mut jac = [[0.0_f64; 3]; 3];
@@ -114,52 +117,95 @@ pub fn evaluate_interaction_bar(
                 )));
             }
 
-            let mut du_dx1 = [0.0_f64; 3];
+            let mut grad_u = [[0.0_f64; 3]; 3];
             let mut dq_dx = [0.0_f64; 3];
             for (a, &dn) in shape.derivatives().iter().enumerate() {
-                let dn_dx0 =
-                    dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0];
-                let dn_dx1 =
-                    dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1];
-                let dn_dx2 =
-                    dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2];
+                let dn_dx = [
+                    dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0],
+                    dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1],
+                    dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2],
+                ];
 
-                du_dx1[0] += dn_dx0 * u_local[a][0];
-                du_dx1[1] += dn_dx0 * u_local[a][1];
-                du_dx1[2] += dn_dx0 * u_local[a][2];
+                for i in 0..3 {
+                    for k in 0..3 {
+                        grad_u[i][k] += dn_dx[k] * u_local[a][i];
+                    }
+                }
 
-                dq_dx[0] += dn_dx0 * q_elem[a];
-                dq_dx[1] += dn_dx1 * q_elem[a];
-                dq_dx[2] += dn_dx2 * q_elem[a];
+                dq_dx[0] += dn_dx[0] * q_elem[a];
+                dq_dx[1] += dn_dx[1] * q_elem[a];
+                dq_dx[2] += dn_dx[2] * q_elem[a];
             }
 
             let sig = triad.voigt_stress_to_local_mat3(&gp.sigma);
             let polar = polar_coords(xyz_gp_local, curvature, front_local_segments)?;
-            let sig_dq = [
-                sig[0][0] * dq_dx[0] + sig[0][1] * dq_dx[1] + sig[0][2] * dq_dx[2],
-                sig[1][0] * dq_dx[0] + sig[1][1] * dq_dx[1] + sig[1][2] * dq_dx[2],
-                sig[2][0] * dq_dx[0] + sig[2][1] * dq_dx[1] + sig[2][2] * dq_dx[2],
+            let (s_phi, c_phi) = polar.phi.sin_cos();
+            let dq_tilde = [
+                c_phi * dq_dx[0] + s_phi * dq_dx[2],
+                dq_dx[1],
+                -s_phi * dq_dx[0] + c_phi * dq_dx[2],
+            ];
+            let sig_tilde = rotate_mat3_to_moving_triad(sig, c_phi, s_phi);
+            let grad_u_tilde = rotate_mat3_to_moving_triad(grad_u, c_phi, s_phi);
+
+            let kappa_over_h3 = if polar.kappa_local == 0.0 {
+                0.0
+            } else {
+                let h3 = 1.0 + polar.kappa_local * polar.x_signed;
+                if !h3.is_finite() || h3 <= 1.0e-12 {
+                    return Err(FractureError::DegenerateFront(format!(
+                        "degenerate curvilinear metric h3={h3:.3e} (kappa={:.3e}, x_signed={:.3e}) in element {elem_label}",
+                        polar.kappa_local, polar.x_signed
+                    )));
+                }
+                polar.kappa_local / h3
+            };
+
+            let sig_tilde_dq = [
+                sig_tilde[0][0] * dq_tilde[0]
+                    + sig_tilde[0][1] * dq_tilde[1]
+                    + sig_tilde[0][2] * dq_tilde[2],
+                sig_tilde[1][0] * dq_tilde[0]
+                    + sig_tilde[1][1] * dq_tilde[1]
+                    + sig_tilde[1][2] * dq_tilde[2],
+                sig_tilde[2][0] * dq_tilde[0]
+                    + sig_tilde[2][1] * dq_tilde[1]
+                    + sig_tilde[2][2] * dq_tilde[2],
             ];
             let w = pt.weight * det_j;
 
             for mode in ALL_AUX_MODES {
                 let aux = eval_aux_field(mode, polar.r, polar.theta, young, poisson, plane_constraint);
-                let term1 = sig_dq[0] * aux.du_dx1[0]
-                    + sig_dq[1] * aux.du_dx1[1]
-                    + sig_dq[2] * aux.du_dx1[2];
+                let term1 = sig_tilde_dq[0] * aux.du_dx1[0]
+                    + sig_tilde_dq[1] * aux.du_dx1[1]
+                    + sig_tilde_dq[2] * aux.du_dx1[2];
                 let mut term2 = 0.0_f64;
                 let mut sig_dot_eps_aux = 0.0_f64;
                 for j in 0..3 {
-                    let aux_dq_j = aux.stress[j][0] * dq_dx[0]
-                        + aux.stress[j][1] * dq_dx[1]
-                        + aux.stress[j][2] * dq_dx[2];
-                    term2 += aux_dq_j * du_dx1[j];
+                    let aux_dq_j = aux.stress[j][0] * dq_tilde[0]
+                        + aux.stress[j][1] * dq_tilde[1]
+                        + aux.stress[j][2] * dq_tilde[2];
+                    term2 += aux_dq_j * grad_u_tilde[j][0];
                     for k in 0..3 {
-                        sig_dot_eps_aux += sig[j][k] * aux.strain[j][k];
+                        sig_dot_eps_aux += sig_tilde[j][k] * aux.strain[j][k];
                     }
                 }
-                let term3 = -sig_dot_eps_aux * dq_dx[0];
-                i_vol_bar[mode as usize] += (term1 + term2 + term3) * w;
+                let term3 = -sig_dot_eps_aux * dq_tilde[0];
+                let term_extra = if kappa_over_h3 == 0.0 {
+                    0.0
+                } else {
+                    let compat =
+                        sig_tilde[2][2] * aux.du_dx1[0] - sig_tilde[0][2] * aux.du_dx1[2];
+                    let l33_rem = aux.stress[0][2] * grad_u_tilde[0][2]
+                        + aux.stress[1][2] * grad_u_tilde[1][2]
+                        + aux.stress[2][2] * grad_u_tilde[2][2]
+                        - sig_dot_eps_aux;
+                    let div_sig_aux = (aux.stress[0][0] - aux.stress[2][2]) * grad_u_tilde[0][0]
+                        + aux.stress[0][1] * grad_u_tilde[1][0]
+                        + 2.0 * aux.stress[0][2] * grad_u_tilde[2][0];
+                    kappa_over_h3 * q_gp * (compat + l33_rem + div_sig_aux)
+                };
+                i_vol_bar[mode as usize] += (term1 + term2 + term3 + term_extra) * w;
             }
         }
     }

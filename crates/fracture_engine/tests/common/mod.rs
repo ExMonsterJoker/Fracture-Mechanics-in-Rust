@@ -428,6 +428,24 @@ pub struct Warp3dStationGolden {
     pub ring_j: BTreeMap<usize, f64>,
     pub j_avg: f64,
     pub k_i: f64,
+    #[serde(default)]
+    pub k_ii: Option<f64>,
+    #[serde(default)]
+    pub k_iii: Option<f64>,
+    #[serde(default)]
+    pub t_11: Option<f64>,
+    #[serde(default)]
+    pub t_33: Option<f64>,
+    #[serde(default)]
+    pub ring_ki: BTreeMap<usize, f64>,
+    #[serde(default)]
+    pub ring_kii: BTreeMap<usize, f64>,
+    #[serde(default)]
+    pub ring_kiii: BTreeMap<usize, f64>,
+    #[serde(default)]
+    pub ring_t11: BTreeMap<usize, f64>,
+    #[serde(default)]
+    pub ring_t33: BTreeMap<usize, f64>,
 }
 
 /// WARP3D 18.5.0 golden output fixture (`test/fixtures/warp3d_golden/*.json`).
@@ -444,6 +462,8 @@ pub struct Warp3dGoldenFixture {
     pub sigma_t: Option<f64>,
     #[serde(default)]
     pub sigma_b: Option<f64>,
+    #[serde(default)]
+    pub load_kind: Option<String>,
     pub rings: Vec<usize>,
     pub stations: Vec<Warp3dStationGolden>,
 }
