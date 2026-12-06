@@ -181,6 +181,42 @@
       "path": "bm04_cyl_circ_at025.json.gz",
       "sha256": "8ee73f5557823a03fe795ce95e8234182fe73953283c113a99f0bb8e72f0c08e",
       "bytes": 116178
+    },
+    {
+      "name": "bm06_ct_aw050_gci_k2",
+      "path": "bm06_ct_aw050_gci_k2.json.gz",
+      "sha256": "d112dba5fd4741220a6ed6753ca6401820ffca3382399fe469852f9bcb9c19c3",
+      "bytes": 14336
+    },
+    {
+      "name": "bm06_ct_aw050_gci_k3",
+      "path": "bm06_ct_aw050_gci_k3.json.gz",
+      "sha256": "e3dde8545a6f8570a9f4451ba1b40d61e942e5e1d26b1a5c7b6d7b4938cdf610",
+      "bytes": 32066
+    },
+    {
+      "name": "bm06_ct_aw050_gci_k4",
+      "path": "bm06_ct_aw050_gci_k4.json.gz",
+      "sha256": "9d23cb75e1be4a306fecf7356987a02d2fb541f2d820ffcd5d66d35040f34d31",
+      "bytes": 58346
+    },
+    {
+      "name": "bm06_seb3d_aw010_wb1",
+      "path": "bm06_seb3d_aw010_wb1.json.gz",
+      "sha256": "0df9bdb02ce34df06846bfa518f7f0bf4e1febd4c8d21e9bb08d30d275d6bfee",
+      "bytes": 73099
+    },
+    {
+      "name": "bm06_seb3d_aw050_wb2",
+      "path": "bm06_seb3d_aw050_wb2.json.gz",
+      "sha256": "af5ef575734eed87ec6424a88fbdede930a0903023a2a7aad5e270ffc6d8ac58",
+      "bytes": 57338
+    },
+    {
+      "name": "bm06a_blunt_notch_ssy",
+      "path": "bm06a_blunt_notch_ssy.json.gz",
+      "sha256": "ba92d5ad57415abc5cb02f7a54c2483eccdaded9ff993465a4702892b4894e4f",
+      "bytes": 86441
     }
   ]
 }
