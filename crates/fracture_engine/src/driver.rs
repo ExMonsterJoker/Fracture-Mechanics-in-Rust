@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::assemble::{
     assemble_station_interaction, assemble_station_j, effective_modulus, symmetry_factor,
 };
-use crate::domain::extrap::extrapolate_voigt6_halo;
+use crate::domain::extrap::{
+    extrapolate_scalar_halo, extrapolate_small_strain_halo, extrapolate_voigt6_halo,
+};
 use crate::domain::face_j::evaluate_small_strain_j_face_bar;
-use crate::domain::j_integral::evaluate_small_strain_j_volume_bar;
+use crate::domain::j_integral::{J7J8Inputs, evaluate_small_strain_j_volume_bar};
 use crate::domain::q_field::{FrontQOrder, PointwiseStyle, QProfile, front_nodal_q_values};
 use crate::domain::rings::{
     RingPlan, StationKind, expand_pointwise_rings, expand_uniform_rings,
@@ -116,6 +118,7 @@ pub struct PreparedDomain {
     front: CrackFront,
     stations: Vec<PreparedStation>,
     halo_elements: Vec<u32>,
+    front_elements: BTreeSet<u32>,
     crack_faces_by_elem: BTreeMap<u32, Vec<usize>>,
     young: f64,
     poisson: f64,
@@ -362,6 +365,13 @@ impl PreparedDomain {
         let halo_elements: Vec<u32> = halo_set.into_iter().collect();
         let (young, poisson) = verify_homogeneous_domain(ctx, &halo_elements)?;
 
+        let mut front_elements = BTreeSet::new();
+        for &n in &front.all_front_nodes {
+            if let Some(elems) = node_to_elems.get(&n) {
+                front_elements.extend(elems.iter().copied());
+            }
+        }
+
         let mut crack_faces_by_elem: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         for (idx, cf) in ctx.crack_faces.iter().enumerate() {
             crack_faces_by_elem.entry(cf.elem_label).or_default().push(idx);
@@ -376,6 +386,7 @@ impl PreparedDomain {
             front,
             stations,
             halo_elements,
+            front_elements,
             crack_faces_by_elem,
             young,
             poisson,
@@ -583,22 +594,76 @@ impl PreparedDomain {
 
         self.check_combined_face_traction_and_thermal(cache)?;
 
-        if matches!(
-            self.config.residual,
-            ResidualFormulation::InitialStateJ7J8 { .. }
-        ) {
-            return Err(FractureError::InvalidInput(
-                "InitialStateJ7J8 domain J evaluation is implemented in Step 3.2".to_string(),
-            ));
+        struct J7J8Storage<'a> {
+            baseline: Option<&'a InitialStateBaseline>,
+            nodal_w_eff: BTreeMap<u32, f64>,
+            nodal_total_strain: BTreeMap<u32, [f64; 6]>,
+            omit_front_elems: bool,
         }
-
-        let want_j_therm = self.config.include_j_therm;
-        let want_j_init = matches!(
-            self.config.residual,
-            ResidualFormulation::EigenstrainGradient {
-                include_j_init: true
+        let mut j78_storage: Option<J7J8Storage<'_>> = None;
+        let (want_j_therm, want_j_init) = match &self.config.residual {
+            ResidualFormulation::InitialStateJ7J8 {
+                baseline,
+                omit_j7_j8_front_elems,
+            } => {
+                for &elem_label in &self.halo_elements {
+                    if let Some(pts) = cache.gauss_points(elem_label) {
+                        for gp in pts {
+                            if max_norm_inf(&gp.eps_initial) > 1.0e-12 {
+                                return Err(FractureError::InvalidInput(format!(
+                                    "InitialStateJ7J8 does not allow nonzero eps_initial (element {elem_label})"
+                                )));
+                            }
+                        }
+                    }
+                }
+                if let Some(b) = baseline {
+                    b.validate_against_cache(cache)?;
+                }
+                let nodal_w_eff = extrapolate_scalar_halo(&self.ctx, &self.halo_elements, |el, g| {
+                    let gp = cache
+                        .gauss_points(el)
+                        .and_then(|pts| pts.get(g))
+                        .ok_or_else(|| {
+                            FractureError::InvalidInput(format!(
+                                "cache missing Gauss point {g} for element {el}"
+                            ))
+                        })?;
+                    if let Some(b) = baseline {
+                        let b_wp0 = b.w_plastic_0(el).and_then(|s| s.get(g)).copied().ok_or_else(|| {
+                            FractureError::BaselineMismatch(format!(
+                                "baseline missing Gauss point {g} for element {el}"
+                            ))
+                        })?;
+                        Ok(gp.w_elastic_0 + (gp.w_plastic_0 - b_wp0))
+                    } else {
+                        Ok(gp.w_mech_0())
+                    }
+                })?;
+                let nodal_total_strain =
+                    extrapolate_small_strain_halo(&self.ctx, cache, &self.halo_elements)?;
+                j78_storage = Some(J7J8Storage {
+                    baseline: baseline.as_ref(),
+                    nodal_w_eff,
+                    nodal_total_strain,
+                    omit_front_elems: *omit_j7_j8_front_elems,
+                });
+                // Explicit J6 is disabled under InitialStateJ7J8 to avoid double counting
+                // (WARP3D dielem_a.f:890-930).
+                (false, false)
             }
-        );
+            ResidualFormulation::EigenstrainGradient { include_j_init } => {
+                (self.config.include_j_therm, *include_j_init)
+            }
+            ResidualFormulation::None => (self.config.include_j_therm, false),
+        };
+        let j7_j8_inputs = j78_storage.as_ref().map(|s| J7J8Inputs {
+            baseline: s.baseline,
+            nodal_w_eff: &s.nodal_w_eff,
+            nodal_total_strain: &s.nodal_total_strain,
+            omit_front_elems: s.omit_front_elems,
+            front_elements: &self.front_elements,
+        });
 
         let mut has_nonzero_thermal = false;
         let mut has_nonzero_initial = false;
@@ -676,6 +741,7 @@ impl PreparedDomain {
                     st.front_q_order,
                     nodal_eps_thermal.as_ref(),
                     nodal_eps_initial.as_ref(),
+                    j7_j8_inputs.as_ref(),
                 )?;
                 let j_face_bar = evaluate_small_strain_j_face_bar(
                     &self.ctx,
@@ -810,6 +876,34 @@ impl PreparedDomain {
         } else {
             Ok(())
         }
+    }
+
+    /// Capture an immutable [`InitialStateBaseline`] over `Ring 1..=N+1` elements.
+    pub fn capture_baseline(&self, snap: &dyn GaussPointSnapshot) -> Result<InitialStateBaseline> {
+        InitialStateBaseline::capture(&self.ctx, &self.halo_elements, snap)
+    }
+
+    /// Return a clone of this [`PreparedDomain`] with an updated [`ResidualFormulation`]
+    /// without rebuilding topology, triads, rings, or `q`-fields.
+    pub fn with_residual(&self, residual: ResidualFormulation) -> Result<Self> {
+        if self.config.kinematics == KinematicsMode::FiniteStrain {
+            match residual {
+                ResidualFormulation::EigenstrainGradient { .. } => {
+                    return Err(FractureError::UnsupportedFiniteStrainCombination(
+                        FiniteStrainConflict::EigenstrainGradient,
+                    ));
+                }
+                ResidualFormulation::InitialStateJ7J8 { .. } => {
+                    return Err(FractureError::UnsupportedFiniteStrainCombination(
+                        FiniteStrainConflict::InitialStateJ7J8,
+                    ));
+                }
+                ResidualFormulation::None => {}
+            }
+        }
+        let mut cloned = self.clone();
+        cloned.config.residual = residual;
+        Ok(cloned)
     }
 
     pub fn halo_elements(&self) -> &[u32] {
@@ -1223,17 +1317,78 @@ mod tests {
             |_| [0.0; 3],
         )?;
 
-        // InitialStateJ7J8 is rejected in evaluate_j until Step 3.2
+        // InitialStateJ7J8 rejects nonzero eps_initial
         let mut cfg_j78 = cfg_base.clone();
         cfg_j78.residual = ResidualFormulation::InitialStateJ7J8 {
             baseline: None,
             omit_j7_j8_front_elems: true,
         };
-        let dom_j78 = PreparedDomain::new(&ctx, cfg_j78)?;
+        let dom_j78 = PreparedDomain::new(&ctx, cfg_j78.clone())?;
         assert!(matches!(
             dom_j78.evaluate_j(&snap, StepMetadata { step_index: 0 }),
             Err(FractureError::InvalidInput(_))
         ));
+
+        // InitialStateJ7J8 with eps_initial == 0: disables explicit J6, respects omit_j7_j8_front_elems,
+        // and enforces InvalidBaselineIncrement on baseline capture.
+        let snap_no_eig = AnalyticalSnapshot::from_fields(
+            &ctx,
+            1.0,
+            1,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                w_elastic_0: 0.025 + 0.01 * xyz[0],
+                w_plastic_0: 0.005 * xyz[0],
+                plastic_strain: 0.0,
+                eps_thermal: [1.0e-3 * xyz[0], 0.0, 0.0, 0.0, 0.0, 0.0],
+                eps_initial: [0.0; 6],
+            },
+            |xyz| [1.0e-3 * xyz[0], 0.0, 0.0],
+        )?;
+        let res_omit = dom_j78.evaluate_j(&snap_no_eig, StepMetadata { step_index: 0 })?;
+        assert_eq!(res_omit.stations[0].rings[0].j_therm, 0.0);
+        assert_eq!(res_omit.stations[0].rings[0].j_init_or_j7_j8, 0.0);
+        assert!(res_omit.stations[0].rings[1].j_init_or_j7_j8.abs() > 1.0e-4);
+
+        let dom_incl = dom_j78.with_residual(ResidualFormulation::InitialStateJ7J8 {
+            baseline: None,
+            omit_j7_j8_front_elems: false,
+        })?;
+        let res_incl = dom_incl.evaluate_j(&snap_no_eig, StepMetadata { step_index: 0 })?;
+        assert!(res_incl.stations[0].rings[0].j_init_or_j7_j8.abs() > 1.0e-4);
+
+        let baseline = dom_j78.capture_baseline(&snap_no_eig)?;
+        let dom_b = dom_j78.with_residual(ResidualFormulation::InitialStateJ7J8 {
+            baseline: Some(baseline),
+            omit_j7_j8_front_elems: true,
+        })?;
+        assert!(matches!(
+            dom_b.evaluate_j(&snap_no_eig, StepMetadata { step_index: 0 }),
+            Err(FractureError::InvalidBaselineIncrement {
+                baseline_increment: 1,
+                snapshot_increment: 1
+            })
+        ));
+        let snap_later = AnalyticalSnapshot::from_fields(
+            &ctx,
+            2.0,
+            2,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                w_elastic_0: 0.025 + 0.01 * xyz[0],
+                w_plastic_0: 0.008 * xyz[0],
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            },
+            |xyz| [1.0e-3 * xyz[0], 0.0, 0.0],
+        )?;
+        let res_later = dom_b.evaluate_j(&snap_later, StepMetadata { step_index: 1 })?;
+        assert!(res_later.stations[0].rings[1].j_init_or_j7_j8.abs() > 1.0e-4);
 
         // Both toggles ON under EigenstrainGradient
         let mut cfg_on = cfg_base.clone();

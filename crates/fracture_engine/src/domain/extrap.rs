@@ -9,7 +9,7 @@ use fem::shape::{hex8, hex20};
 use model::ElementKind;
 
 use crate::frame::triad::LocalTriad;
-use crate::snapshot::context::FractureContext;
+use crate::snapshot::context::{DomainSubsetCache, FractureContext};
 use crate::{FractureError, Result};
 
 static HEX8_EXTRAP: OnceLock<[[f64; 8]; 8]> = OnceLock::new();
@@ -316,6 +316,112 @@ pub fn eval_element_voigt6_dx1(
         }
     }
     Ok(out)
+}
+
+/// Extrapolate small-strain total engineering strain `ε = sym(∇u)` in canonical
+/// Voigt6 `(xx, yy, zz, xy, xz, yz)` order to nodes and uniformly average over `halo_elements`.
+pub fn extrapolate_small_strain_halo(
+    ctx: &FractureContext,
+    cache: &DomainSubsetCache,
+    halo_elements: &[u32],
+) -> Result<BTreeMap<u32, [f64; 6]>> {
+    let mut accum: BTreeMap<u32, ([f64; 6], usize)> = BTreeMap::new();
+
+    for &elem_label in halo_elements {
+        let entry = ctx.elements.get(&elem_label).ok_or_else(|| {
+            FractureError::InvalidInput(format!("halo missing element {elem_label}"))
+        })?;
+        let n_nodes = entry.nodes.len();
+        let mut xyz = Vec::with_capacity(n_nodes);
+        let mut u = Vec::with_capacity(n_nodes);
+        for &n in &entry.nodes {
+            xyz.push(ctx.node_coords(n)?);
+            u.push(cache.displacement(n).ok_or_else(|| {
+                FractureError::InvalidInput(format!("cache missing displacement for node {n}"))
+            })?);
+        }
+
+        let pts = entry.rule.points();
+        let mut gp_strains = Vec::with_capacity(pts.len());
+        for pt in pts {
+            let shape = match entry.kind {
+                ElementKind::Hex8 => hex8(pt.xi),
+                ElementKind::Hex20 => hex20(pt.xi),
+                other => {
+                    return Err(FractureError::InvalidInput(format!(
+                        "unsupported element kind {other:?}"
+                    )));
+                }
+            };
+            let mut jac = [[0.0_f64; 3]; 3];
+            for (a, &dn) in shape.derivatives().iter().enumerate() {
+                for k in 0..3 {
+                    for m in 0..3 {
+                        jac[k][m] += xyz[a][k] * dn[m];
+                    }
+                }
+            }
+            let Some((jac_inv, det_j)) = inverse3(&jac) else {
+                return Err(FractureError::SnapshotError(fem::Error::Degenerate(
+                    format!("singular Jacobian in element {elem_label}"),
+                )));
+            };
+            if det_j <= 0.0 {
+                return Err(FractureError::SnapshotError(fem::Error::Degenerate(
+                    format!("non-positive det(J)={det_j:.3e} in element {elem_label}"),
+                )));
+            }
+
+            let mut grad_u = [[0.0_f64; 3]; 3];
+            for (a, &dn) in shape.derivatives().iter().enumerate() {
+                let dn_dx = [
+                    dn[0] * jac_inv[0][0] + dn[1] * jac_inv[1][0] + dn[2] * jac_inv[2][0],
+                    dn[0] * jac_inv[0][1] + dn[1] * jac_inv[1][1] + dn[2] * jac_inv[2][1],
+                    dn[0] * jac_inv[0][2] + dn[1] * jac_inv[1][2] + dn[2] * jac_inv[2][2],
+                ];
+                for i in 0..3 {
+                    for k in 0..3 {
+                        grad_u[i][k] += u[a][i] * dn_dx[k];
+                    }
+                }
+            }
+            gp_strains.push([
+                grad_u[0][0],
+                grad_u[1][1],
+                grad_u[2][2],
+                grad_u[0][1] + grad_u[1][0],
+                grad_u[0][2] + grad_u[2][0],
+                grad_u[1][2] + grad_u[2][1],
+            ]);
+        }
+
+        let mut nodal = vec![[0.0_f64; 6]; n_nodes];
+        for comp in 0..6 {
+            let comp_gp: Vec<f64> = gp_strains.iter().map(|v| v[comp]).collect();
+            let comp_nodal = extrapolate_scalar_element(entry.kind, entry.rule, &comp_gp)?;
+            for (n_idx, val) in comp_nodal.into_iter().enumerate() {
+                nodal[n_idx][comp] = val;
+            }
+        }
+        for (&node_label, val) in entry.nodes.iter().zip(nodal) {
+            let slot = accum.entry(node_label).or_insert(([0.0; 6], 0));
+            for c in 0..6 {
+                slot.0[c] += val[c];
+            }
+            slot.1 += 1;
+        }
+    }
+
+    Ok(accum
+        .into_iter()
+        .map(|(n, (mut sum, cnt))| {
+            let inv = 1.0 / (cnt as f64);
+            for s in &mut sum {
+                *s *= inv;
+            }
+            (n, sum)
+        })
+        .collect())
 }
 
 #[cfg(test)]
