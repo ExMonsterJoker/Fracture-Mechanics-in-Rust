@@ -12,7 +12,9 @@ use crate::domain::extrap::{
     extrapolate_scalar_halo, extrapolate_small_strain_halo, extrapolate_voigt6_halo,
 };
 use crate::domain::face_j::evaluate_small_strain_j_face_bar;
-use crate::domain::j_integral::{J7J8Inputs, evaluate_small_strain_j_volume_bar};
+use crate::domain::j_integral::{
+    J7J8Inputs, evaluate_finite_strain_j_mech_bar, evaluate_small_strain_j_volume_bar,
+};
 use crate::domain::q_field::{FrontQOrder, PointwiseStyle, QProfile, front_nodal_q_values};
 use crate::domain::rings::{
     RingPlan, StationKind, expand_pointwise_rings, expand_uniform_rings,
@@ -587,9 +589,6 @@ impl PreparedDomain {
                     }
                 }
             }
-            return Err(FractureError::InvalidInput(
-                "FiniteStrain domain J evaluation is implemented in Stage 3".to_string(),
-            ));
         }
 
         self.check_combined_face_traction_and_thermal(cache)?;
@@ -729,32 +728,58 @@ impl PreparedDomain {
                 if plan.ring < self.config.min_ring || plan.ring > self.config.max_ring {
                     continue;
                 }
-                let j_vol = evaluate_small_strain_j_volume_bar(
-                    &self.ctx,
-                    cache,
-                    &st.triad,
-                    &self.front,
-                    &st.curvature,
-                    &st.front_local_segments,
-                    plan,
-                    &st.ring1_elements,
-                    st.front_q_order,
-                    nodal_eps_thermal.as_ref(),
-                    nodal_eps_initial.as_ref(),
-                    j7_j8_inputs.as_ref(),
-                )?;
-                let j_face_bar = evaluate_small_strain_j_face_bar(
-                    &self.ctx,
-                    cache,
-                    &st.triad,
-                    &self.front,
-                    &st.curvature,
-                    &st.front_local_segments,
-                    plan,
-                    &st.ring1_elements,
-                    st.front_q_order,
-                    &self.crack_faces_by_elem,
-                )?;
+                let (j_vol, j_face_bar) = match self.config.kinematics {
+                    KinematicsMode::FiniteStrain => {
+                        let j_mech_bar = evaluate_finite_strain_j_mech_bar(
+                            &self.ctx,
+                            cache,
+                            &st.triad,
+                            &self.front,
+                            &st.curvature,
+                            &st.front_local_segments,
+                            plan,
+                            &st.ring1_elements,
+                            st.front_q_order,
+                        )?;
+                        (
+                            crate::domain::SmallStrainVolumeJBar {
+                                j_mech_bar,
+                                j_therm_bar: 0.0,
+                                j_init_bar: 0.0,
+                            },
+                            0.0,
+                        )
+                    }
+                    KinematicsMode::SmallStrain => {
+                        let j_vol = evaluate_small_strain_j_volume_bar(
+                            &self.ctx,
+                            cache,
+                            &st.triad,
+                            &self.front,
+                            &st.curvature,
+                            &st.front_local_segments,
+                            plan,
+                            &st.ring1_elements,
+                            st.front_q_order,
+                            nodal_eps_thermal.as_ref(),
+                            nodal_eps_initial.as_ref(),
+                            j7_j8_inputs.as_ref(),
+                        )?;
+                        let j_face_bar = evaluate_small_strain_j_face_bar(
+                            &self.ctx,
+                            cache,
+                            &st.triad,
+                            &self.front,
+                            &st.curvature,
+                            &st.front_local_segments,
+                            plan,
+                            &st.ring1_elements,
+                            st.front_q_order,
+                            &self.crack_faces_by_elem,
+                        )?;
+                        (j_vol, j_face_bar)
+                    }
+                };
                 ring_numbers.push(plan.ring);
                 j_vol_bars.push(j_vol);
                 j_face_bars.push(j_face_bar);
@@ -1266,10 +1291,11 @@ mod tests {
             Err(FractureError::CombinedFaceTractionAndThermal { elem_label: 1, .. })
         ));
 
-        // FiniteStrain rejection on evaluate_interaction and evaluate_all
+        // FiniteStrain evaluate_j succeeds on clean snapshot; evaluate_interaction and evaluate_all reject
         let mut cfg_fs = cfg;
         cfg_fs.kinematics = KinematicsMode::FiniteStrain;
         let dom_fs = PreparedDomain::new(&ctx_base, cfg_fs)?;
+        assert!(dom_fs.evaluate_j(&snap_clean, StepMetadata { step_index: 0 }).is_ok());
         assert!(matches!(
             dom_fs.evaluate_interaction(&snap_clean, StepMetadata { step_index: 0 }),
             Err(FractureError::UnsupportedFiniteStrainCombination(

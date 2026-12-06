@@ -1,4 +1,4 @@
-//! Small-strain mechanical domain `J`-integral volume quadrature (`dielem_a.f`).
+//! Mechanical domain `J`-integral volume quadrature (`dielem_a.f`, small-strain & `geonl`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,7 @@ use crate::domain::rings::RingPlan;
 use crate::frame::curvature::{CurvatureFit, rotate_mat3_to_moving_triad};
 use crate::frame::front::CrackFront;
 use crate::frame::triad::LocalTriad;
+use crate::result::KinematicsMode;
 use crate::snapshot::baseline::InitialStateBaseline;
 use crate::snapshot::context::{DomainSubsetCache, FractureContext};
 use crate::{FractureError, Result};
@@ -63,6 +64,39 @@ pub fn evaluate_small_strain_j_mech_bar(
     .map(|v| v.j_mech_bar)
 }
 
+/// Integrate unnormalized finite-strain mechanical domain integral `J_mech_bar`
+/// over `ring_plan.elements` in deterministic sorted `elem_label` and GP order
+/// (`dielem_a.f` `geonl = true`, reference configuration `V_0` with PK1 stress `P`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_finite_strain_j_mech_bar(
+    ctx: &FractureContext,
+    cache: &DomainSubsetCache,
+    triad: &LocalTriad,
+    front: &CrackFront,
+    curvature: &CurvatureFit,
+    front_local_segments: &[([f64; 3], [f64; 3])],
+    ring_plan: &RingPlan,
+    ring1_elements: &BTreeSet<u32>,
+    front_q_order: FrontQOrder,
+) -> Result<f64> {
+    evaluate_j_volume_bar_inner(
+        ctx,
+        cache,
+        triad,
+        front,
+        curvature,
+        front_local_segments,
+        ring_plan,
+        ring1_elements,
+        front_q_order,
+        None,
+        None,
+        None,
+        KinematicsMode::FiniteStrain,
+    )
+    .map(|v| v.j_mech_bar)
+}
+
 /// Integrate unnormalized small-strain volume domain integrals (`J_mech_bar`,
 /// `J_therm_bar`, `J_init_bar`) over `ring_plan.elements` in deterministic sorted
 /// `elem_label` and GP order (`dielem_a.f` `J1+J2`, `J6`, and `J7+J8`).
@@ -80,6 +114,39 @@ pub fn evaluate_small_strain_j_volume_bar(
     nodal_eps_thermal: Option<&BTreeMap<u32, [f64; 6]>>,
     nodal_eps_initial: Option<&BTreeMap<u32, [f64; 6]>>,
     j7_j8: Option<&J7J8Inputs<'_>>,
+) -> Result<SmallStrainVolumeJBar> {
+    evaluate_j_volume_bar_inner(
+        ctx,
+        cache,
+        triad,
+        front,
+        curvature,
+        front_local_segments,
+        ring_plan,
+        ring1_elements,
+        front_q_order,
+        nodal_eps_thermal,
+        nodal_eps_initial,
+        j7_j8,
+        KinematicsMode::SmallStrain,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_j_volume_bar_inner(
+    ctx: &FractureContext,
+    cache: &DomainSubsetCache,
+    triad: &LocalTriad,
+    front: &CrackFront,
+    curvature: &CurvatureFit,
+    front_local_segments: &[([f64; 3], [f64; 3])],
+    ring_plan: &RingPlan,
+    ring1_elements: &BTreeSet<u32>,
+    front_q_order: FrontQOrder,
+    nodal_eps_thermal: Option<&BTreeMap<u32, [f64; 6]>>,
+    nodal_eps_initial: Option<&BTreeMap<u32, [f64; 6]>>,
+    j7_j8: Option<&J7J8Inputs<'_>>,
+    kinematics: KinematicsMode,
 ) -> Result<SmallStrainVolumeJBar> {
     let mut j_mech_bar = 0.0_f64;
     let mut j_therm_bar = 0.0_f64;
@@ -119,11 +186,25 @@ pub fn evaluate_small_strain_j_volume_bar(
         let q_min = q_elem.iter().copied().fold(f64::INFINITY, f64::min);
         let q_max = q_elem.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let q_is_zero = q_max.abs() <= 1e-15 && q_min.abs() <= 1e-15;
-        if q_is_zero
-            || (!has_vol_q_terms
-                && (q_max - q_min).abs() <= 1e-15
-                && matches!(curvature, CurvatureFit::Straight))
+        if q_is_zero {
+            continue;
+        }
+        if !has_vol_q_terms
+            && (q_max - q_min).abs() <= 1e-15
+            && matches!(curvature, CurvatureFit::Straight)
         {
+            if kinematics == KinematicsMode::FiniteStrain {
+                for gp in gp_slice {
+                    let det_f = fem::dense::det3(&gp.f);
+                    if !det_f.is_finite() || det_f <= 0.0 {
+                        return Err(FractureError::SnapshotError(fem::Error::Degenerate(
+                            format!(
+                                "non-positive or non-finite det(F)={det_f:.3e} in element {elem_label}"
+                            ),
+                        )));
+                    }
+                }
+            }
             continue;
         }
 
@@ -227,7 +308,14 @@ pub fn evaluate_small_strain_j_volume_bar(
                 )));
             }
 
-            let sig = triad.voigt_stress_to_local_mat3(&gp.sigma);
+            let sig = match kinematics {
+                KinematicsMode::SmallStrain => triad.voigt_stress_to_local_mat3(&gp.sigma),
+                KinematicsMode::FiniteStrain => {
+                    let p_global = fem::snapshot::pk1_stress(&gp.f, &gp.sigma)
+                        .map_err(FractureError::SnapshotError)?;
+                    triad.mat3_to_local(&p_global)
+                }
+            };
             let w_eff = if let Some(b_wp0) = baseline_wp0_slice {
                 gp.w_elastic_0 + (gp.w_plastic_0 - b_wp0[gp_idx])
             } else {

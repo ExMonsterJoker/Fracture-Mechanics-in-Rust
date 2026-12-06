@@ -98,10 +98,14 @@ impl LocalTriad {
         to_local(&self.axes, global_vec)
     }
 
+    /// Rotate a general (possibly non-symmetric) global `3x3` tensor into local `(X_1, X_2, X_3)` components via `Q * M * Q^T`.
+    pub fn mat3_to_local(&self, m_global: &Mat3) -> Mat3 {
+        mul(&mul(&self.axes, m_global), &transpose(&self.axes))
+    }
+
     /// Rotate a global canonical Voigt6 stress `(xx, yy, zz, xy, xz, yz)` into a local `3x3` matrix.
     pub fn voigt_stress_to_local_mat3(&self, sigma_global: &[f64; 6]) -> Mat3 {
-        let s_g = tensor(sigma_global);
-        mul(&mul(&self.axes, &s_g), &transpose(&self.axes))
+        self.mat3_to_local(&tensor(sigma_global))
     }
 
     /// Rotate a global canonical Voigt6 stress into local canonical Voigt6.
@@ -252,6 +256,40 @@ mod tests {
         assert!((local[3] - mat[0][1]).abs() < 1e-13);
         assert!((local[4] - mat[0][2]).abs() < 1e-13);
         assert!((local[5] - mat[1][2]).abs() < 1e-13);
+        Ok(())
+    }
+
+    #[test]
+    fn triad_mat3_to_local_preserves_nonsymmetry() -> Result<()> {
+        let triad = LocalTriad::from_normal_and_tangent(
+            [0.0, 0.0, 0.0],
+            [0.3, 0.9, -0.2],
+            [0.5, 0.1, 0.8],
+            [0.7, -0.3, 0.2],
+        )?;
+        let m_global: Mat3 = [
+            [10.0, 25.0, -3.0],
+            [-7.0, 4.0, 12.0],
+            [8.0, -15.0, 6.0],
+        ];
+        let m_loc = triad.mat3_to_local(&m_global);
+        // Non-symmetry preserved
+        assert!((m_loc[0][1] - m_loc[1][0]).abs() > 1.0);
+        // Transpose commutes with orthogonal similarity
+        let m_loc_t = transpose(&m_loc);
+        let m_t_loc = triad.mat3_to_local(&transpose(&m_global));
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((m_loc_t[i][j] - m_t_loc[i][j]).abs() < 1e-14);
+            }
+        }
+        // Vector action equivariance: M_loc (Q v) == Q (M_global v)
+        let v = [1.5, -2.0, 0.75];
+        let lhs = fem::rotation::apply(&m_loc, &triad.vector_to_local(v));
+        let rhs = triad.vector_to_local(fem::rotation::apply(&m_global, &v));
+        for i in 0..3 {
+            assert!((lhs[i] - rhs[i]).abs() < 1e-13);
+        }
         Ok(())
     }
 }

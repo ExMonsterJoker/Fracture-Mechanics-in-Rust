@@ -13,8 +13,8 @@ pub use extrap::{
 };
 pub use face_j::{evaluate_small_strain_j_face_bar, face_to_hex_xi};
 pub use j_integral::{
-    J7J8Inputs, SmallStrainVolumeJBar, evaluate_small_strain_j_mech_bar,
-    evaluate_small_strain_j_volume_bar,
+    J7J8Inputs, SmallStrainVolumeJBar, evaluate_finite_strain_j_mech_bar,
+    evaluate_small_strain_j_mech_bar, evaluate_small_strain_j_volume_bar,
 };
 pub use q_field::{FrontQOrder, PointwiseStyle, QProfile, element_q_values, front_nodal_q_values};
 pub use rings::{RingPlan, StationKind, expand_pointwise_rings, expand_uniform_rings};

@@ -2557,3 +2557,482 @@ fn bm01a_step32_multistep_j2_observer_and_residual_guards() {
     assert!(wp_peak > 0.0, "expected plastic work on ramp: {history:?}");
     assert!(wp_reload > wp_peak, "expected plastic work growth on reload: {history:?}");
 }
+
+#[test]
+fn bm01a_finite_strain_large_rotation_shear_objectivity() {
+    // 2-ring Hex8 crack block: X1 in [0, 2], X2 in [0, 1], X3 in [0, 1].
+    // Ring 1 is element 1 (X1 in [0, 1]), Ring 2 adds element 2 (X1 in [1, 2]).
+    let build_ctx = |rot: &[[f64; 3]; 3]| -> FractureContext {
+        let mut ctx = FractureContext::default();
+        let mut id = 1_u32;
+        let mut grid = BTreeMap::new();
+        for ix in 0..=2_u32 {
+            for iy in 0..=1_u32 {
+                for iz in 0..=1_u32 {
+                    ctx.nodes
+                        .insert(id, rotate_vec(rot, [ix as f64, iy as f64, iz as f64]));
+                    grid.insert((ix, iy, iz), id);
+                    id += 1;
+                }
+            }
+        }
+        for el_x in 0..2_u32 {
+            let conn = vec![
+                grid[&(el_x, 0, 0)],
+                grid[&(el_x + 1, 0, 0)],
+                grid[&(el_x + 1, 1, 0)],
+                grid[&(el_x, 1, 0)],
+                grid[&(el_x, 0, 1)],
+                grid[&(el_x + 1, 0, 1)],
+                grid[&(el_x + 1, 1, 1)],
+                grid[&(el_x, 1, 1)],
+            ];
+            ctx.elements.insert(
+                el_x + 1,
+                ElementEntry {
+                    kind: ElementKind::Hex8,
+                    nodes: conn,
+                    rule: Rule::Hex(2),
+                    young: E,
+                    poisson: NU,
+                },
+            );
+        }
+        ctx
+    };
+
+    // Large rotation + finite shear: F_loc = R_z(45) * R_x(20) * F_shear
+    let r_big = rotation_matrix_euler(20.0, 0.0, 45.0);
+    let f_shear = [[1.2, 0.45, 0.1], [0.0, 0.9, 0.15], [0.0, 0.0, 1.0]];
+    let f_loc = fem::rotation::mul(&r_big, &f_shear);
+    let sigma_loc = [120.0, -40.0, 60.0, 55.0, -25.0, 35.0];
+    let w_e0 = 12.5_f64;
+
+    let p_loc = fem::snapshot::pk1_stress(&f_loc, &sigma_loc).unwrap();
+    assert!(
+        (p_loc[0][1] - p_loc[1][0]).abs() > 10.0,
+        "PK1 stress must be strongly non-symmetric: {p_loc:?}"
+    );
+
+    // On Ring 1 ([0,1]^3) with QProfile::Uniform and SymmetryPlane::CrackPlaneX2:
+    // q(X) = (1 - X1)(1 - X2), so int dq/dX1 dV0 = -0.5, int dq/dX2 dV0 = -0.5, dq/dX3 = 0.
+    // A_q = 1.0, sym = 2.0 => J_mech = 2.0 * (-0.5) * (sum_j P[j][0]*(F[j][0]-delta_{j0}) - W + sum_j P[j][1]*(F[j][0]-delta_{j0}))
+    let du_dx1_loc = [f_loc[0][0] - 1.0, f_loc[1][0], f_loc[2][0]];
+    let term_x1: f64 = (0..3).map(|j| p_loc[j][0] * du_dx1_loc[j]).sum();
+    let term_x2: f64 = (0..3).map(|j| p_loc[j][1] * du_dx1_loc[j]).sum();
+    let j_exact = 2.0 * (-0.5) * (term_x1 - w_e0 + term_x2);
+
+    let eval_with_rot = |rot: &[[f64; 3]; 3]| -> f64 {
+        let ctx = build_ctx(rot);
+        let rot_t = fem::rotation::transpose(rot);
+        let f_global = fem::rotation::mul(&fem::rotation::mul(rot, &f_loc), &rot_t);
+        let sigma_global = rotate_voigt_stress(rot, &sigma_loc);
+        let dom = PreparedDomain::new(
+            &ctx,
+            DomainConfig {
+                front_nodes: vec![1, 2],
+                front_order: FrontOrder::Linear,
+                crack_plane_normal: rotate_vec(rot, [0.0, 1.0, 0.0]),
+                advance_hint: AdvanceHint::Direction(rotate_vec(rot, [1.0, 0.0, 0.0])),
+                symmetry: SymmetryPlane::CrackPlaneX2,
+                q_profile: QProfile::UniformFrontAdvance,
+                max_ring: 2,
+                summary_ring_range: (1, 1),
+                kinematics: KinematicsMode::FiniteStrain,
+                ..DomainConfig::default()
+            },
+        )
+        .unwrap();
+        let snap = AnalyticalSnapshot::from_fields(
+            &ctx,
+            1.0,
+            1,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: f_global,
+                sigma: sigma_global,
+                w_elastic_0: w_e0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            },
+            |xyz| {
+                let x_loc = fem::rotation::apply(&rot_t, &xyz);
+                let u_loc = [
+                    (f_loc[0][0] - 1.0) * x_loc[0] + f_loc[0][1] * x_loc[1] + f_loc[0][2] * x_loc[2],
+                    f_loc[1][0] * x_loc[0] + (f_loc[1][1] - 1.0) * x_loc[1] + f_loc[1][2] * x_loc[2],
+                    f_loc[2][0] * x_loc[0] + f_loc[2][1] * x_loc[1] + (f_loc[2][2] - 1.0) * x_loc[2],
+                ];
+                rotate_vec(rot, u_loc)
+            },
+        )
+        .unwrap();
+        let res = dom.evaluate_j(&snap, StepMetadata { step_index: 0 }).unwrap();
+        res.stations[0].j_mean
+    };
+
+    let j_unrot = eval_with_rot(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let rot_3d = rotation_matrix_euler(37.0, -23.0, 61.0);
+    let j_rot = eval_with_rot(&rot_3d);
+
+    let err_unrot = (j_unrot - j_exact).abs() / j_exact.abs();
+    let err_rot = (j_rot - j_exact).abs() / j_exact.abs();
+    let err_obj = (j_rot - j_unrot).abs() / j_unrot.abs();
+    assert!(err_unrot < 1e-12, "unrotated err={err_unrot:.3e} (j_unrot={j_unrot}, j_exact={j_exact})");
+    assert!(err_rot < 1e-12, "rotated err={err_rot:.3e} (j_rot={j_rot}, j_exact={j_exact})");
+    assert!(err_obj < 1e-12, "frame objectivity err={err_obj:.3e}");
+}
+
+#[test]
+fn bm01a_finite_strain_small_strain_asymptotic_convergence() {
+    let rot = rotation_matrix_euler(37.0, -23.0, 61.0);
+    let rot_t = fem::rotation::transpose(&rot);
+    let fix = build_hex20_tube(6, 8, 2, 1.0, 2.0, None, &rot);
+
+    let eval_pair = |eps: f64| -> (f64, f64) {
+        let k_i = 40.0 * eps;
+        let k_ii = 25.0 * eps;
+        let k_iii = 15.0 * eps;
+
+        let disp_global = |xyz_g: [f64; 3]| -> [f64; 3] {
+            let x = fem::rotation::apply(&rot_t, &xyz_g);
+            let r = x[0].hypot(x[1]).max(1e-12);
+            let theta = x[1].atan2(x[0]);
+            let (u_l, _, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+            rotate_vec(&rot, u_l)
+        };
+
+        let snap = AnalyticalSnapshot::from_fields(
+            &fix.ctx,
+            1.0,
+            1,
+            |xyz_g| {
+                let x = fem::rotation::apply(&rot_t, &xyz_g);
+                let r = x[0].hypot(x[1]).max(1e-12);
+                let theta = x[1].atan2(x[0]);
+                let (_, sig_l, w_e0) = williams_local(r, theta, k_i, k_ii, k_iii);
+                let h = 1e-6 * r;
+                let mut f_g = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                for col in 0..3 {
+                    let mut xp = xyz_g;
+                    let mut xm = xyz_g;
+                    xp[col] += h;
+                    xm[col] -= h;
+                    let up = disp_global(xp);
+                    let um = disp_global(xm);
+                    for row in 0..3 {
+                        f_g[row][col] += (up[row] - um[row]) / (2.0 * h);
+                    }
+                }
+                GaussPointData {
+                    xyz_ref: xyz_g,
+                    f: f_g,
+                    sigma: rotate_voigt_stress(&rot, &sig_l),
+                    w_elastic_0: w_e0,
+                    w_plastic_0: 0.0,
+                    plastic_strain: 0.0,
+                    eps_thermal: [0.0; 6],
+                    eps_initial: [0.0; 6],
+                }
+            },
+            disp_global,
+        )
+        .unwrap();
+
+        let make_dom = |kinematics: KinematicsMode| {
+            PreparedDomain::new(
+                &fix.ctx,
+                DomainConfig {
+                    front_nodes: fix.front_nodes.clone(),
+                    front_order: FrontOrder::Quadratic,
+                    crack_plane_normal: rotate_vec(&rot, [0.0, 1.0, 0.0]),
+                    advance_hint: AdvanceHint::Direction(rotate_vec(&rot, [1.0, 0.0, 0.0])),
+                    max_ring: 5,
+                    summary_ring_range: (2, 5),
+                    kinematics,
+                    ..DomainConfig::default()
+                },
+            )
+            .unwrap()
+        };
+
+        let j_ss = make_dom(KinematicsMode::SmallStrain)
+            .evaluate_j(&snap, StepMetadata { step_index: 0 })
+            .unwrap()
+            .stations[0]
+            .j_mean;
+        let j_fs = make_dom(KinematicsMode::FiniteStrain)
+            .evaluate_j(&snap, StepMetadata { step_index: 0 })
+            .unwrap()
+            .stations[0]
+            .j_mean;
+        (j_ss, j_fs)
+    };
+
+    let (j_ss_4, j_fs_4) = eval_pair(1e-4);
+    let (j_ss_6, j_fs_6) = eval_pair(1e-6);
+    let rel_4 = (j_fs_4 - j_ss_4).abs() / j_ss_4.abs();
+    let rel_6 = (j_fs_6 - j_ss_6).abs() / j_ss_6.abs();
+    assert!(rel_6 < 1e-5, "eps=1e-6 rel diff={rel_6:.3e} (j_ss={j_ss_6}, j_fs={j_fs_6})");
+    assert!(rel_6 < 0.05 * rel_4, "expected quadratic/linear asymptotic convergence: rel_4={rel_4:.3e}, rel_6={rel_6:.3e}");
+}
+
+#[test]
+fn bm01a_finite_strain_curved_front_moving_triad() {
+    let cap_r = 10.0_f64;
+    let rot_3d = rotation_matrix_euler(37.0, -23.0, 61.0);
+    let rot_id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    // (a) Small-strain asymptotic parity on 3D-rotated curved toroidal tube (Rings 2..5)
+    let fix_rot = build_hex20_tube(6, 8, 2, 1.0, 2.0, Some(cap_r), &rot_3d);
+    let rot_t = fem::rotation::transpose(&rot_3d);
+    let eps = 1e-6;
+    let k_i = 40.0 * eps;
+    let k_ii = 25.0 * eps;
+    let k_iii = 15.0 * eps;
+
+    let disp_williams = |xyz_g: [f64; 3]| -> [f64; 3] {
+        let x = fem::rotation::apply(&rot_t, &xyz_g);
+        let rad = (x[0] + cap_r).hypot(x[2]);
+        let phi = x[2].atan2(x[0] + cap_r);
+        let x1 = rad - cap_r;
+        let x2 = x[1];
+        let r = x1.hypot(x2).max(1e-12);
+        let theta = x2.atan2(x1);
+        let (u_mov, _, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+        let (sp, cp) = phi.sin_cos();
+        let u_cyl = [
+            cp * u_mov[0] - sp * u_mov[2],
+            u_mov[1],
+            sp * u_mov[0] + cp * u_mov[2],
+        ];
+        rotate_vec(&rot_3d, u_cyl)
+    };
+
+    let snap_w = AnalyticalSnapshot::from_fields(
+        &fix_rot.ctx,
+        1.0,
+        1,
+        |xyz_g| {
+            let x = fem::rotation::apply(&rot_t, &xyz_g);
+            let rad = (x[0] + cap_r).hypot(x[2]);
+            let phi = x[2].atan2(x[0] + cap_r);
+            let x1 = rad - cap_r;
+            let x2 = x[1];
+            let r = x1.hypot(x2).max(1e-12);
+            let theta = x2.atan2(x1);
+            let (_, sig_mov, w_e0) = williams_local(r, theta, k_i, k_ii, k_iii);
+            let (sp, cp) = phi.sin_cos();
+            let r_phi = [[cp, 0.0, -sp], [0.0, 1.0, 0.0], [sp, 0.0, cp]];
+            let r_tot = fem::rotation::mul(&rot_3d, &r_phi);
+            let h = 1e-6 * r;
+            let mut f_g = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            for col in 0..3 {
+                let mut xp = xyz_g;
+                let mut xm = xyz_g;
+                xp[col] += h;
+                xm[col] -= h;
+                let up = disp_williams(xp);
+                let um = disp_williams(xm);
+                for row in 0..3 {
+                    f_g[row][col] += (up[row] - um[row]) / (2.0 * h);
+                }
+            }
+            GaussPointData {
+                xyz_ref: xyz_g,
+                f: f_g,
+                sigma: rotate_voigt_stress(&r_tot, &sig_mov),
+                w_elastic_0: w_e0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            }
+        },
+        disp_williams,
+    )
+    .unwrap();
+
+    let make_curved_dom = |fix: &TubeFixture, rot: &[[f64; 3]; 3], kinematics: KinematicsMode| {
+        PreparedDomain::new(
+            &fix.ctx,
+            DomainConfig {
+                front_nodes: fix.front_nodes.clone(),
+                front_order: FrontOrder::Quadratic,
+                crack_plane_normal: rotate_vec(rot, [0.0, 1.0, 0.0]),
+                advance_hint: AdvanceHint::AwayFromPoint(rotate_vec(rot, [-cap_r, 0.0, 0.0])),
+                curvature_mode: CurvatureMode::Circular,
+                q_profile: fracture_engine::domain::QProfile::PointwiseStation {
+                    order: fracture_engine::FrontQOrder::Quadratic,
+                    style: fracture_engine::domain::PointwiseStyle::Auto,
+                    include_midside_stations: false,
+                },
+                max_ring: 5,
+                summary_ring_range: (2, 5),
+                kinematics,
+                ..DomainConfig::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let j_ss = make_curved_dom(&fix_rot, &rot_3d, KinematicsMode::SmallStrain)
+        .evaluate_j(&snap_w, StepMetadata { step_index: 0 })
+        .unwrap();
+    let j_fs = make_curved_dom(&fix_rot, &rot_3d, KinematicsMode::FiniteStrain)
+        .evaluate_j(&snap_w, StepMetadata { step_index: 0 })
+        .unwrap();
+    for (r_ss, r_fs) in j_ss.stations[2].rings.iter().zip(&j_fs.stations[2].rings) {
+        if r_ss.ring >= 2 {
+            let rel = (r_fs.j_mech - r_ss.j_mech).abs() / r_ss.j_mech.abs();
+            assert!(rel < 1e-5, "curved ring {} rel diff={rel:.3e}", r_ss.ring);
+        }
+    }
+
+    // (b) Finite-strain non-symmetric P frame objectivity on curved tube
+    let r_big = rotation_matrix_euler(15.0, 0.0, 45.0);
+    let f_shear = [[1.15, 0.35, 0.1], [0.0, 0.92, 0.12], [0.0, 0.0, 1.0]];
+    let f_loc = fem::rotation::mul(&r_big, &f_shear);
+    let sig_loc = [100.0, -30.0, 50.0, 40.0, -20.0, 25.0];
+
+    let eval_curved_fs = |rot: &[[f64; 3]; 3]| -> f64 {
+        let fix = build_hex20_tube(6, 8, 2, 1.0, 2.0, Some(cap_r), rot);
+        let rt = fem::rotation::transpose(rot);
+        let f_g = fem::rotation::mul(&fem::rotation::mul(rot, &f_loc), &rt);
+        let sig_g = rotate_voigt_stress(rot, &sig_loc);
+        let snap = AnalyticalSnapshot::from_fields(
+            &fix.ctx,
+            1.0,
+            1,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: f_g,
+                sigma: sig_g,
+                w_elastic_0: 8.5,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            },
+            |xyz| {
+                let x = fem::rotation::apply(&rt, &xyz);
+                let u_l = [
+                    (f_loc[0][0] - 1.0) * x[0] + f_loc[0][1] * x[1] + f_loc[0][2] * x[2],
+                    f_loc[1][0] * x[0] + (f_loc[1][1] - 1.0) * x[1] + f_loc[1][2] * x[2],
+                    f_loc[2][0] * x[0] + f_loc[2][1] * x[1] + (f_loc[2][2] - 1.0) * x[2],
+                ];
+                rotate_vec(rot, u_l)
+            },
+        )
+        .unwrap();
+        make_curved_dom(&fix, rot, KinematicsMode::FiniteStrain)
+            .evaluate_j(&snap, StepMetadata { step_index: 0 })
+            .unwrap()
+            .stations[2]
+            .j_mean
+    };
+
+    let j_unrot = eval_curved_fs(&rot_id);
+    let j_rot = eval_curved_fs(&rot_3d);
+    assert!(j_unrot.abs() > 1.0, "expected nonzero curved finite-strain J_mech: {j_unrot}");
+    let rel_obj = (j_rot - j_unrot).abs() / j_unrot.abs();
+    assert!(rel_obj < 1e-12, "curved finite-strain objectivity err={rel_obj:.3e}");
+}
+
+#[test]
+fn bm01a_finite_strain_degenerate_f_guard() {
+    let mut ctx = FractureContext::default();
+    let mut id = 1_u32;
+    let mut grid = BTreeMap::new();
+    for ix in 0..=2_u32 {
+        for iy in 0..=1_u32 {
+            for iz in 0..=1_u32 {
+                ctx.nodes.insert(id, [ix as f64, iy as f64, iz as f64]);
+                grid.insert((ix, iy, iz), id);
+                id += 1;
+            }
+        }
+    }
+    for el_x in 0..2_u32 {
+        let conn = vec![
+            grid[&(el_x, 0, 0)],
+            grid[&(el_x + 1, 0, 0)],
+            grid[&(el_x + 1, 1, 0)],
+            grid[&(el_x, 1, 0)],
+            grid[&(el_x, 0, 1)],
+            grid[&(el_x + 1, 0, 1)],
+            grid[&(el_x + 1, 1, 1)],
+            grid[&(el_x, 1, 1)],
+        ];
+        ctx.elements.insert(
+            el_x + 1,
+            ElementEntry {
+                kind: ElementKind::Hex8,
+                nodes: conn,
+                rule: Rule::Hex(2),
+                young: E,
+                poisson: NU,
+            },
+        );
+    }
+
+    let dom = PreparedDomain::new(
+        &ctx,
+        DomainConfig {
+            front_nodes: vec![1, 2],
+            front_order: FrontOrder::Linear,
+            symmetry: SymmetryPlane::CrackPlaneX2,
+            max_ring: 2,
+            summary_ring_range: (1, 2),
+            kinematics: KinematicsMode::FiniteStrain,
+            ..DomainConfig::default()
+        },
+    )
+    .unwrap();
+
+    let make_snap = |bad_elem: u32, bad_f: [[f64; 3]; 3]| {
+        let mut snap = AnalyticalSnapshot::from_fields(
+            &ctx,
+            1.0,
+            1,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: [0.0; 6],
+                w_elastic_0: 0.0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: [0.0; 6],
+            },
+            |_| [0.0; 3],
+        )
+        .unwrap();
+        let mut pts = snap.element_gauss_points(bad_elem).unwrap();
+        pts[0].f = bad_f;
+        snap.insert_element(bad_elem, pts);
+        snap
+    };
+
+    // 1. det(F) < 0 on active dq != 0 element (element 2 in Ring 2)
+    let neg_f = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert!(matches!(
+        dom.evaluate_j(&make_snap(2, neg_f), StepMetadata { step_index: 0 }),
+        Err(FractureError::SnapshotError(fem::Error::Degenerate(_)))
+    ));
+
+    // 2. det(F) == 0 on constant-q plateau element (element 1 when evaluating Ring 2)
+    let zero_f = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert!(matches!(
+        dom.evaluate_j(&make_snap(1, zero_f), StepMetadata { step_index: 0 }),
+        Err(FractureError::SnapshotError(fem::Error::Degenerate(_)))
+    ));
+
+    // 3. NaN entry in F
+    let nan_f = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert!(matches!(
+        dom.evaluate_j(&make_snap(2, nan_f), StepMetadata { step_index: 0 }),
+        Err(FractureError::SnapshotError(fem::Error::Degenerate(_)))
+    ));
+}
