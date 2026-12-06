@@ -220,6 +220,9 @@ Because automatic 3D crack-tube mesh generation is out of scope per [DOC-02](./g
   - **Pressure Superposition:** Uniform crack-face pressure $p = \sigma_0$ vs. remote tension $\sigma = \sigma_0$ must match $K_I(\phi)$ within `< 0.5%` and satisfy the exact non-singular unit shift $T_{\text{tension}} = T_{\text{face}} - \sigma_0$ (verified as $|(T_{\text{face}} - \sigma_0) - T_{\text{tension}}| / \sigma_0 < 0.5\%$).
   - **T-Stress Accuracy & Parity:** $T_{11}(s)$, $T_{33}(s)$, and biaxiality $B = T_{11}\sqrt{\pi a}/K_I$ within `< 1.5%` of Wang (2003), Wang & Bell (2004), Nakamura & Parks (1992), and Lewis & Wang (2008) ($R/t \in \{10, 20\}$), and `< 0.5%` vs. WARP3D.
   - **Ring Variation:** Rings 2–6 spread `< 1.0%`.
+- **Stage 2B Scope Notes:**
+  - *Lewis & Wang (2008) S8R vs. 3D Hex20:* 3D solid `PlaneStrain` $T_{11}/T_{33}$ is gated against WARP3D 18.5.0 (`< 0.5%`) and superposition (`< 0.5%`), while Lewis & Wang Tables 2/3/5/6 are cross-checked under `PlaneStress` (`< 1.5%`) to match ABAQUS S8R shell kinematics ($\sigma_{rr} \equiv 0$).
+  - *Wang & Bell (2004) plate coverage:* `bm03_plate_at02_ac02` gates Table 1 at $\phi = 90^\circ$ ($n = 0..3$) plus full-front superposition/WARP3D, `bm03_plate_at04_ac04` (`test87` geometry) gates Table 3, and sharp $a/c = 0.2$ at $a/t = 0.4, 0.8$ ($\phi = 5^\circ\text{–}45^\circ$) is deferred to non-extruded external meshes.
 
 ### 3.5 BM-04: Thermally Stressed 3D Crack Domain Path-Independence
 
