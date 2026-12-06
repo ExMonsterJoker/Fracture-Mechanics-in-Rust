@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::assemble::{
     assemble_station_interaction, assemble_station_j, effective_modulus, symmetry_factor,
 };
+use crate::domain::extrap::extrapolate_voigt6_halo;
 use crate::domain::face_j::evaluate_small_strain_j_face_bar;
-use crate::domain::j_integral::evaluate_small_strain_j_mech_bar;
+use crate::domain::j_integral::evaluate_small_strain_j_volume_bar;
 use crate::domain::q_field::{FrontQOrder, PointwiseStyle, QProfile, front_nodal_q_values};
 use crate::domain::rings::{
     RingPlan, StationKind, expand_pointwise_rings, expand_uniform_rings,
@@ -36,7 +37,6 @@ pub enum ResidualFormulation {
     None,
     /// WARP3D `J6` / Lei et al. (2000) explicit eigenstrain gradient.
     EigenstrainGradient {
-        include_j_therm: bool,
         include_j_init: bool,
     },
     /// WARP3D Appendix K `J7 + J8` for Step-0 `InitialFields::stress`.
@@ -583,6 +583,72 @@ impl PreparedDomain {
 
         self.check_combined_face_traction_and_thermal(cache)?;
 
+        if matches!(
+            self.config.residual,
+            ResidualFormulation::InitialStateJ7J8 { .. }
+        ) {
+            return Err(FractureError::InvalidInput(
+                "InitialStateJ7J8 domain J evaluation is implemented in Step 3.2".to_string(),
+            ));
+        }
+
+        let want_j_therm = self.config.include_j_therm;
+        let want_j_init = matches!(
+            self.config.residual,
+            ResidualFormulation::EigenstrainGradient {
+                include_j_init: true
+            }
+        );
+
+        let mut has_nonzero_thermal = false;
+        let mut has_nonzero_initial = false;
+        if want_j_therm || want_j_init {
+            for elem_label in cache.element_labels() {
+                if let Some(pts) = cache.gauss_points(elem_label) {
+                    for gp in pts {
+                        if want_j_therm && !has_nonzero_thermal && gp.eps_thermal.iter().any(|&c| c != 0.0) {
+                            has_nonzero_thermal = true;
+                        }
+                        if want_j_init && !has_nonzero_initial && gp.eps_initial.iter().any(|&c| c != 0.0) {
+                            has_nonzero_initial = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let nodal_eps_thermal = if want_j_therm && has_nonzero_thermal {
+            Some(extrapolate_voigt6_halo(&self.ctx, &self.halo_elements, |el, g| {
+                cache
+                    .gauss_points(el)
+                    .and_then(|pts| pts.get(g))
+                    .map(|gp| gp.eps_thermal)
+                    .ok_or_else(|| {
+                        FractureError::InvalidInput(format!(
+                            "cache missing Gauss point {g} for element {el}"
+                        ))
+                    })
+            })?)
+        } else {
+            None
+        };
+
+        let nodal_eps_initial = if want_j_init && has_nonzero_initial {
+            Some(extrapolate_voigt6_halo(&self.ctx, &self.halo_elements, |el, g| {
+                cache
+                    .gauss_points(el)
+                    .and_then(|pts| pts.get(g))
+                    .map(|gp| gp.eps_initial)
+                    .ok_or_else(|| {
+                        FractureError::InvalidInput(format!(
+                            "cache missing Gauss point {g} for element {el}"
+                        ))
+                    })
+            })?)
+        } else {
+            None
+        };
+
         let sym = symmetry_factor(self.config.symmetry);
         let e_eff = effective_modulus(self.young, self.poisson, self.config.plane_constraint);
 
@@ -590,7 +656,7 @@ impl PreparedDomain {
         for st in &self.stations {
             let e33 = compute_e33(&self.ctx, cache, &self.front, &st.active_segments)?;
             let mut ring_numbers = Vec::new();
-            let mut j_mech_bars = Vec::new();
+            let mut j_vol_bars = Vec::new();
             let mut j_face_bars = Vec::new();
             let mut a_qs = Vec::new();
 
@@ -598,7 +664,7 @@ impl PreparedDomain {
                 if plan.ring < self.config.min_ring || plan.ring > self.config.max_ring {
                     continue;
                 }
-                let j_bar = evaluate_small_strain_j_mech_bar(
+                let j_vol = evaluate_small_strain_j_volume_bar(
                     &self.ctx,
                     cache,
                     &st.triad,
@@ -608,6 +674,8 @@ impl PreparedDomain {
                     plan,
                     &st.ring1_elements,
                     st.front_q_order,
+                    nodal_eps_thermal.as_ref(),
+                    nodal_eps_initial.as_ref(),
                 )?;
                 let j_face_bar = evaluate_small_strain_j_face_bar(
                     &self.ctx,
@@ -622,7 +690,7 @@ impl PreparedDomain {
                     &self.crack_faces_by_elem,
                 )?;
                 ring_numbers.push(plan.ring);
-                j_mech_bars.push(j_bar);
+                j_vol_bars.push(j_vol);
                 j_face_bars.push(j_face_bar);
                 a_qs.push(st.a_qs[idx]);
             }
@@ -636,7 +704,7 @@ impl PreparedDomain {
                 st.curvature.kappa(),
                 e33,
                 &ring_numbers,
-                &j_mech_bars,
+                &j_vol_bars,
                 &j_face_bars,
                 &a_qs,
                 sym,
@@ -1120,6 +1188,91 @@ mod tests {
                 FiniteStrainConflict::InteractionIntegral
             ))
         ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn j6_toggles_and_initial_state_j7_j8_gate() -> Result<()> {
+        use crate::snapshot::analytical::AnalyticalSnapshot;
+        use fem::snapshot::GaussPointData;
+
+        let ctx = two_ring_hex8_ctx(200_000.0);
+        let cfg_base = DomainConfig {
+            front_nodes: vec![1, 2],
+            front_order: FrontOrder::Linear,
+            max_ring: 2,
+            summary_ring_range: (1, 2),
+            ..DomainConfig::default()
+        };
+
+        let snap = AnalyticalSnapshot::from_fields(
+            &ctx,
+            1.0,
+            1,
+            |xyz| GaussPointData {
+                xyz_ref: xyz,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                w_elastic_0: 0.025,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [1.0e-3 * xyz[0], 0.0, 0.0, 0.0, 0.0, 0.0],
+                eps_initial: [2.0e-3 * xyz[0], 0.0, 0.0, 0.0, 0.0, 0.0],
+            },
+            |_| [0.0; 3],
+        )?;
+
+        // InitialStateJ7J8 is rejected in evaluate_j until Step 3.2
+        let mut cfg_j78 = cfg_base.clone();
+        cfg_j78.residual = ResidualFormulation::InitialStateJ7J8 {
+            baseline: None,
+            omit_j7_j8_front_elems: true,
+        };
+        let dom_j78 = PreparedDomain::new(&ctx, cfg_j78)?;
+        assert!(matches!(
+            dom_j78.evaluate_j(&snap, StepMetadata { step_index: 0 }),
+            Err(FractureError::InvalidInput(_))
+        ));
+
+        // Both toggles ON under EigenstrainGradient
+        let mut cfg_on = cfg_base.clone();
+        cfg_on.include_j_therm = true;
+        cfg_on.residual = ResidualFormulation::EigenstrainGradient {
+            include_j_init: true,
+        };
+        let dom_on = PreparedDomain::new(&ctx, cfg_on)?;
+        let res_on = dom_on.evaluate_j(&snap, StepMetadata { step_index: 0 })?;
+        let r_on = &res_on.stations[0].rings[1];
+        assert!(r_on.j_therm.abs() > 1.0e-3);
+        assert!(r_on.j_init_or_j7_j8.abs() > 1.0e-3);
+        assert!(
+            (r_on.j_total - (r_on.j_mech + r_on.j_therm + r_on.j_init_or_j7_j8 + r_on.j_face)).abs()
+                < 1.0e-12
+        );
+
+        // Thermal OFF, Init ON
+        let mut cfg_no_th = cfg_base.clone();
+        cfg_no_th.include_j_therm = false;
+        cfg_no_th.residual = ResidualFormulation::EigenstrainGradient {
+            include_j_init: true,
+        };
+        let res_no_th = PreparedDomain::new(&ctx, cfg_no_th)?
+            .evaluate_j(&snap, StepMetadata { step_index: 0 })?;
+        assert_eq!(res_no_th.stations[0].rings[1].j_therm, 0.0);
+        assert_eq!(
+            res_no_th.stations[0].rings[1].j_init_or_j7_j8,
+            r_on.j_init_or_j7_j8
+        );
+
+        // Thermal ON, Init OFF (via ResidualFormulation::None)
+        let mut cfg_no_init = cfg_base;
+        cfg_no_init.include_j_therm = true;
+        cfg_no_init.residual = ResidualFormulation::None;
+        let res_no_init = PreparedDomain::new(&ctx, cfg_no_init)?
+            .evaluate_j(&snap, StepMetadata { step_index: 0 })?;
+        assert_eq!(res_no_init.stations[0].rings[1].j_therm, r_on.j_therm);
+        assert_eq!(res_no_init.stations[0].rings[1].j_init_or_j7_j8, 0.0);
 
         Ok(())
     }

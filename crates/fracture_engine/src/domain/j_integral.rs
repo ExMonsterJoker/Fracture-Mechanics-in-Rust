@@ -1,6 +1,6 @@
 //! Small-strain mechanical domain `J`-integral volume quadrature (`dielem_a.f`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fem::dense::inverse3;
 use fem::shape::{hex8, hex20};
@@ -13,6 +13,14 @@ use crate::frame::front::CrackFront;
 use crate::frame::triad::LocalTriad;
 use crate::snapshot::context::{DomainSubsetCache, FractureContext};
 use crate::{FractureError, Result};
+
+/// Unnormalized small-strain volume `J`-integral contributions (`dielem_a.f`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SmallStrainVolumeJBar {
+    pub j_mech_bar: f64,
+    pub j_therm_bar: f64,
+    pub j_init_bar: f64,
+}
 
 /// Integrate unnormalized small-strain mechanical domain integral `J_mech_bar`
 /// over `ring_plan.elements` in deterministic sorted `elem_label` and GP order.
@@ -28,7 +36,43 @@ pub fn evaluate_small_strain_j_mech_bar(
     ring1_elements: &BTreeSet<u32>,
     front_q_order: FrontQOrder,
 ) -> Result<f64> {
+    evaluate_small_strain_j_volume_bar(
+        ctx,
+        cache,
+        triad,
+        front,
+        curvature,
+        front_local_segments,
+        ring_plan,
+        ring1_elements,
+        front_q_order,
+        None,
+        None,
+    )
+    .map(|v| v.j_mech_bar)
+}
+
+/// Integrate unnormalized small-strain volume domain integrals (`J_mech_bar`,
+/// `J_therm_bar`, `J_init_bar`) over `ring_plan.elements` in deterministic sorted
+/// `elem_label` and GP order (`dielem_a.f` `J1+J2` and `J6`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_small_strain_j_volume_bar(
+    ctx: &FractureContext,
+    cache: &DomainSubsetCache,
+    triad: &LocalTriad,
+    front: &CrackFront,
+    curvature: &CurvatureFit,
+    front_local_segments: &[([f64; 3], [f64; 3])],
+    ring_plan: &RingPlan,
+    ring1_elements: &BTreeSet<u32>,
+    front_q_order: FrontQOrder,
+    nodal_eps_thermal: Option<&BTreeMap<u32, [f64; 6]>>,
+    nodal_eps_initial: Option<&BTreeMap<u32, [f64; 6]>>,
+) -> Result<SmallStrainVolumeJBar> {
     let mut j_mech_bar = 0.0_f64;
+    let mut j_therm_bar = 0.0_f64;
+    let mut j_init_bar = 0.0_f64;
+    let has_j6 = nodal_eps_thermal.is_some() || nodal_eps_initial.is_some();
 
     for &elem_label in &ring_plan.elements {
         let entry = ctx.elements.get(&elem_label).ok_or_else(|| {
@@ -62,9 +106,40 @@ pub fn evaluate_small_strain_j_mech_bar(
         let q_min = q_elem.iter().copied().fold(f64::INFINITY, f64::min);
         let q_max = q_elem.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let q_is_zero = q_max.abs() <= 1e-15 && q_min.abs() <= 1e-15;
-        if q_is_zero || ((q_max - q_min).abs() <= 1e-15 && matches!(curvature, CurvatureFit::Straight)) {
+        if q_is_zero
+            || (!has_j6
+                && (q_max - q_min).abs() <= 1e-15
+                && matches!(curvature, CurvatureFit::Straight))
+        {
             continue;
         }
+
+        let elem_eps_th = if let Some(map) = nodal_eps_thermal {
+            let mut v = Vec::with_capacity(n_nodes);
+            for &n in &entry.nodes {
+                v.push(map.get(&n).copied().ok_or_else(|| {
+                    FractureError::InvalidInput(format!(
+                        "missing nodal eps_thermal for node {n}"
+                    ))
+                })?);
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let elem_eps_init = if let Some(map) = nodal_eps_initial {
+            let mut v = Vec::with_capacity(n_nodes);
+            for &n in &entry.nodes {
+                v.push(map.get(&n).copied().ok_or_else(|| {
+                    FractureError::InvalidInput(format!(
+                        "missing nodal eps_initial for node {n}"
+                    ))
+                })?);
+            }
+            Some(v)
+        } else {
+            None
+        };
 
         let rule_pts = entry.rule.points();
         for (pt, gp) in rule_pts.iter().zip(gp_slice.iter()) {
@@ -125,6 +200,45 @@ pub fn evaluate_small_strain_j_mech_bar(
                 }
 
                 j_mech_bar += (j1 + j2) * pt.weight * det_j;
+
+                if has_j6 {
+                    let mut q_gp = 0.0_f64;
+                    for (a, &ni) in shape.values().iter().enumerate() {
+                        q_gp += ni * q_elem[a];
+                    }
+                    if let Some(ref eps_nodes) = elem_eps_th {
+                        let mut deps = [0.0_f64; 6];
+                        for (a, &dn) in shape.derivatives().iter().enumerate() {
+                            let dn_dx0 = dn[0] * jac_inv[0][0]
+                                + dn[1] * jac_inv[1][0]
+                                + dn[2] * jac_inv[2][0];
+                            for c in 0..6 {
+                                deps[c] += dn_dx0 * eps_nodes[a][c];
+                            }
+                        }
+                        let mut sig_deps = 0.0_f64;
+                        for c in 0..6 {
+                            sig_deps += gp.sigma[c] * deps[c];
+                        }
+                        j_therm_bar += sig_deps * q_gp * pt.weight * det_j;
+                    }
+                    if let Some(ref eps_nodes) = elem_eps_init {
+                        let mut deps = [0.0_f64; 6];
+                        for (a, &dn) in shape.derivatives().iter().enumerate() {
+                            let dn_dx0 = dn[0] * jac_inv[0][0]
+                                + dn[1] * jac_inv[1][0]
+                                + dn[2] * jac_inv[2][0];
+                            for c in 0..6 {
+                                deps[c] += dn_dx0 * eps_nodes[a][c];
+                            }
+                        }
+                        let mut sig_deps = 0.0_f64;
+                        for c in 0..6 {
+                            sig_deps += gp.sigma[c] * deps[c];
+                        }
+                        j_init_bar += sig_deps * q_gp * pt.weight * det_j;
+                    }
+                }
             } else {
                 let mut xyz_gp_local = [0.0_f64; 3];
                 let mut q_gp = 0.0_f64;
@@ -192,9 +306,56 @@ pub fn evaluate_small_strain_j_mech_bar(
                         - w_eff);
 
                 j_mech_bar += (j1 + j2 + j_curv) * pt.weight * det_j;
+
+                if has_j6 {
+                    if let Some(ref eps_nodes) = elem_eps_th {
+                        let mut deps = [0.0_f64; 6];
+                        for (a, &dn) in shape.derivatives().iter().enumerate() {
+                            let dn_dx0 = dn[0] * jac_inv[0][0]
+                                + dn[1] * jac_inv[1][0]
+                                + dn[2] * jac_inv[2][0];
+                            let dn_dx2 = dn[0] * jac_inv[0][2]
+                                + dn[1] * jac_inv[1][2]
+                                + dn[2] * jac_inv[2][2];
+                            let dn_d = c_phi * dn_dx0 + s_phi * dn_dx2;
+                            for c in 0..6 {
+                                deps[c] += dn_d * eps_nodes[a][c];
+                            }
+                        }
+                        let mut sig_deps = 0.0_f64;
+                        for c in 0..6 {
+                            sig_deps += gp.sigma[c] * deps[c];
+                        }
+                        j_therm_bar += sig_deps * q_gp * pt.weight * det_j;
+                    }
+                    if let Some(ref eps_nodes) = elem_eps_init {
+                        let mut deps = [0.0_f64; 6];
+                        for (a, &dn) in shape.derivatives().iter().enumerate() {
+                            let dn_dx0 = dn[0] * jac_inv[0][0]
+                                + dn[1] * jac_inv[1][0]
+                                + dn[2] * jac_inv[2][0];
+                            let dn_dx2 = dn[0] * jac_inv[0][2]
+                                + dn[1] * jac_inv[1][2]
+                                + dn[2] * jac_inv[2][2];
+                            let dn_d = c_phi * dn_dx0 + s_phi * dn_dx2;
+                            for c in 0..6 {
+                                deps[c] += dn_d * eps_nodes[a][c];
+                            }
+                        }
+                        let mut sig_deps = 0.0_f64;
+                        for c in 0..6 {
+                            sig_deps += gp.sigma[c] * deps[c];
+                        }
+                        j_init_bar += sig_deps * q_gp * pt.weight * det_j;
+                    }
+                }
             }
         }
     }
 
-    Ok(j_mech_bar)
+    Ok(SmallStrainVolumeJBar {
+        j_mech_bar,
+        j_therm_bar,
+        j_init_bar,
+    })
 }

@@ -1,5 +1,6 @@
 //! Ring summation, symmetry scaling, `A_q` normalization, and mode decomposition (`dicmj.f`).
 
+use crate::domain::SmallStrainVolumeJBar;
 use crate::frame::front::SymmetryPlane;
 use crate::frame::triad::LocalTriad;
 use crate::result::{
@@ -26,7 +27,7 @@ pub fn effective_modulus(young: f64, poisson: f64, constraint: PlaneConstraint) 
     }
 }
 
-/// Assemble a [`StationResult`] from per-ring unnormalized `j_mech_bar` values.
+/// Assemble a [`StationResult`] from per-ring unnormalized volume and face `J` values.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_station_j(
     station_index: usize,
@@ -37,7 +38,7 @@ pub fn assemble_station_j(
     kappa: f64,
     e33: f64,
     ring_numbers: &[usize],
-    j_mech_bars: &[f64],
+    j_vol_bars: &[SmallStrainVolumeJBar],
     j_face_bars: &[f64],
     a_qs: &[f64],
     sym_factor: f64,
@@ -47,23 +48,25 @@ pub fn assemble_station_j(
     let mut rings = Vec::with_capacity(ring_numbers.len());
     let mut summary_vals = Vec::new();
 
-    for (((&ring, &j_bar), &j_face_bar), &a_q) in ring_numbers
+    for (((&ring, &vol), &j_face_bar), &a_q) in ring_numbers
         .iter()
-        .zip(j_mech_bars)
+        .zip(j_vol_bars)
         .zip(j_face_bars)
         .zip(a_qs)
     {
-        let j_mech = sym_factor * j_bar / a_q;
+        let j_mech = sym_factor * vol.j_mech_bar / a_q;
+        let j_therm = sym_factor * vol.j_therm_bar / a_q;
+        let j_init_or_j7_j8 = sym_factor * vol.j_init_bar / a_q;
         let j_face = sym_factor * j_face_bar / a_q;
-        let j_total = j_mech + j_face;
+        let j_total = j_mech + j_therm + j_init_or_j7_j8 + j_face;
         if ring >= summary_ring_range.0 && ring <= summary_ring_range.1 {
             summary_vals.push(j_total);
         }
         rings.push(RingJTerms {
             ring,
             j_mech,
-            j_therm: 0.0,
-            j_init_or_j7_j8: 0.0,
+            j_therm,
+            j_init_or_j7_j8,
             j_face,
             j_total,
             a_q,

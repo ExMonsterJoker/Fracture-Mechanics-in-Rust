@@ -1323,3 +1323,315 @@ fn bm01a_curved_r100_pure_uniform_t_stress() {
         int_rb.t_33
     );
 }
+
+#[test]
+fn bm01a_step31_thermal_and_shear_eigenstrain_rotated_tube() {
+    let k_i = 40.0 * 1000.0_f64.sqrt();
+    let k_ii = 25.0 * 1000.0_f64.sqrt();
+    let k_iii = 15.0 * 1000.0_f64.sqrt();
+    let j_exact = exact_j_from_k(k_i, k_ii, k_iii);
+
+    let rot = rotation_matrix_euler(37.0, -22.0, 61.0);
+    let r_inv = fem::rotation::transpose(&rot);
+    let fix = build_hex20_tube(6, 12, 2, 1.0, 2.0, None, &rot);
+
+    // Self-equilibrated linear thermoelastic + shear eigenstrain parameters
+    let alpha = 1.2e-5_f64;
+    let t_0 = 200.0_f64;
+    let t_1 = 800.0_f64; // dT = t_0 + t_1 * X_1
+    let tau_0 = 200.0_f64;
+    let g_1 = 0.05_f64; // eps_init_xz = g_1 * X_1 (engineering shear)
+    let mu = E / (2.0 * (1.0 + NU));
+
+    let mut snap = AnalyticalSnapshot::new(1.0, 1);
+    for (&node_id, &(r, theta)) in &fix.node_r_theta {
+        let (u_w, _, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+        let x1 = r * theta.cos();
+        let x2 = r * theta.sin();
+        let u_th = [
+            (1.0 + NU) * alpha * (t_0 * x1 + 0.5 * t_1 * (x1 * x1 - x2 * x2)),
+            (1.0 + NU) * alpha * (t_0 * x2 + t_1 * x1 * x2),
+            0.0,
+        ];
+        let u_eig = [0.0, 0.0, (tau_0 / mu) * x1 + 0.5 * g_1 * x1 * x1];
+        let u_loc = [
+            u_w[0] + u_th[0] + u_eig[0],
+            u_w[1] + u_th[1] + u_eig[1],
+            u_w[2] + u_th[2] + u_eig[2],
+        ];
+        snap.insert_node_displacement(node_id, rotate_vec(&rot, u_loc));
+    }
+
+    for (&elem_label, entry) in &fix.ctx.elements {
+        let elem_xyz: Vec<[f64; 3]> = entry.nodes.iter().map(|n| fix.ctx.nodes[n]).collect();
+        let pts = entry.rule.points();
+        let mut gp_vec = Vec::with_capacity(pts.len());
+        for pt in pts {
+            let s = hex20(pt.xi);
+            let mut xyz_glob = [0.0_f64; 3];
+            for (p, &ni) in elem_xyz.iter().zip(s.values()) {
+                xyz_glob[0] += ni * p[0];
+                xyz_glob[1] += ni * p[1];
+                xyz_glob[2] += ni * p[2];
+            }
+            let xyz_loc = fem::rotation::apply(&r_inv, &xyz_glob);
+            let x1 = xyz_loc[0];
+            let x2 = xyz_loc[1];
+            let r = x1.hypot(x2);
+            let theta = x2.atan2(x1);
+
+            let (_, sig_w, _) = williams_local(r, theta, k_i, k_ii, k_iii);
+            let dt = t_0 + t_1 * x1;
+            let sig_th = [0.0, 0.0, -E * alpha * dt, 0.0, 0.0, 0.0];
+            let sig_eig = [0.0, 0.0, 0.0, 0.0, tau_0, 0.0];
+            let sig_tot = [0, 1, 2, 3, 4, 5].map(|c| sig_w[c] + sig_th[c] + sig_eig[c]);
+
+            // Isotropic elastic strain from total stress (plane-strain Williams + thermal + shear)
+            let eps_e = [
+                (sig_tot[0] - NU * (sig_tot[1] + sig_tot[2])) / E,
+                (sig_tot[1] - NU * (sig_tot[0] + sig_tot[2])) / E,
+                (sig_tot[2] - NU * (sig_tot[0] + sig_tot[1])) / E,
+                sig_tot[3] / mu,
+                sig_tot[4] / mu,
+                sig_tot[5] / mu,
+            ];
+            let w_e0: f64 = 0.5 * (0..6).map(|c| sig_tot[c] * eps_e[c]).sum::<f64>();
+
+            let eps_th_loc = [alpha * dt, alpha * dt, alpha * dt, 0.0, 0.0, 0.0];
+            let eps_init_loc = [0.0, 0.0, 0.0, 0.0, g_1 * x1, 0.0];
+
+            gp_vec.push(GaussPointData {
+                xyz_ref: xyz_glob,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: rotate_voigt_stress(&rot, &sig_tot),
+                w_elastic_0: w_e0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: fem::rotation::rotate_strain(&rot, &eps_th_loc),
+                eps_initial: fem::rotation::rotate_strain(&rot, &eps_init_loc),
+            });
+        }
+        snap.insert_element(elem_label, gp_vec);
+    }
+
+    let base_cfg = DomainConfig {
+        front_nodes: fix.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::Direction(rotate_vec(&rot, [1.0, 0.0, 0.0])),
+        q_profile: QProfile::UniformFrontAdvance,
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::EigenstrainGradient {
+            include_j_init: true,
+        },
+        include_j_therm: true,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+
+    let dom_both = PreparedDomain::new(&fix.ctx, base_cfg.clone()).unwrap();
+    let res_1 = dom_both
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    let res_2 = dom_both
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert_eq!(res_1, res_2, "Step 3.1 J6 must be 0-ULP deterministic");
+
+    let st = &res_1.stations[0];
+    assert!(
+        st.ring_spread_pct.unwrap() < 0.5,
+        "J6 ring spread={:?}%",
+        st.ring_spread_pct
+    );
+    for r in &st.rings {
+        if (2..=5).contains(&r.ring) {
+            let err_pct = 100.0 * (r.j_total - j_exact).abs() / j_exact;
+            assert!(
+                err_pct < 0.5,
+                "ring {} j_total={} vs j_exact={j_exact} (err={err_pct:.4}%)",
+                r.ring,
+                r.j_total
+            );
+            assert!(r.j_therm.abs() > 0.1 * j_exact);
+            assert!(r.j_init_or_j7_j8.abs() > 0.1 * j_exact);
+        }
+    }
+
+    // Ablation 1: disable J_therm -> >15% ring divergence
+    let mut cfg_no_th = base_cfg.clone();
+    cfg_no_th.include_j_therm = false;
+    let res_no_th = PreparedDomain::new(&fix.ctx, cfg_no_th)
+        .unwrap()
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert!(
+        res_no_th.stations[0]
+            .rings
+            .iter()
+            .all(|r| r.j_therm == 0.0)
+    );
+    assert!(
+        res_no_th.stations[0].ring_spread_pct.unwrap() > 15.0,
+        "expected >15% spread when J_therm disabled, got {:?}",
+        res_no_th.stations[0].ring_spread_pct
+    );
+
+    // Ablation 2: disable J_init -> >15% ring divergence
+    let mut cfg_no_init = base_cfg;
+    cfg_no_init.residual = ResidualFormulation::EigenstrainGradient {
+        include_j_init: false,
+    };
+    let res_no_init = PreparedDomain::new(&fix.ctx, cfg_no_init)
+        .unwrap()
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    assert!(
+        res_no_init.stations[0]
+            .rings
+            .iter()
+            .all(|r| r.j_init_or_j7_j8 == 0.0)
+    );
+    assert!(
+        res_no_init.stations[0].ring_spread_pct.unwrap() > 15.0,
+        "expected >15% spread when J_init disabled, got {:?}",
+        res_no_init.stations[0].ring_spread_pct
+    );
+}
+
+#[test]
+fn bm01a_step31_curved_front_moving_triad_eigenstrain() {
+    let cap_r = 10.0_f64;
+    let rot = rotation_matrix_euler(37.0, -22.0, 61.0);
+    let r_inv = fem::rotation::transpose(&rot);
+    let fix = build_hex20_tube(6, 12, 4, 1.0, 4.0, Some(cap_r), &rot);
+
+    // Smooth constant self-equilibrated stress with quadratic displacement in (x, z)
+    let sig_0 = 150.0_f64;
+    let c = 2.0e-3_f64;
+    let mu = E / (2.0 * (1.0 + NU));
+    let sig_unrot = [sig_0, 0.0, sig_0, 0.0, 0.0, 0.0];
+    let eps_e_unrot = [
+        sig_0 * (1.0 - NU) / E,
+        -2.0 * NU * sig_0 / E,
+        sig_0 * (1.0 - NU) / E,
+        0.0,
+        0.0,
+        0.0,
+    ];
+    let w_e0: f64 = 0.5 * (0..6).map(|k| sig_unrot[k] * eps_e_unrot[k]).sum::<f64>();
+    let _ = mu;
+
+    let mut snap = AnalyticalSnapshot::new(1.0, 1);
+    for &node_id in fix.ctx.nodes.keys() {
+        let xyz_glob = fix.ctx.nodes[&node_id];
+        let xyz_unrot = fem::rotation::apply(&r_inv, &xyz_glob);
+        let [x, _, z] = xyz_unrot;
+        let u_unrot = [0.5 * c * ((x + cap_r).powi(2) + z * z), 0.0, c * (x + cap_r) * z];
+        snap.insert_node_displacement(node_id, rotate_vec(&rot, u_unrot));
+    }
+
+    for (&elem_label, entry) in &fix.ctx.elements {
+        let elem_xyz: Vec<[f64; 3]> = entry.nodes.iter().map(|n| fix.ctx.nodes[n]).collect();
+        let pts = entry.rule.points();
+        let mut gp_vec = Vec::with_capacity(pts.len());
+        for pt in pts {
+            let s = hex20(pt.xi);
+            let mut xyz_glob = [0.0_f64; 3];
+            for (p, &ni) in elem_xyz.iter().zip(s.values()) {
+                xyz_glob[0] += ni * p[0];
+                xyz_glob[1] += ni * p[1];
+                xyz_glob[2] += ni * p[2];
+            }
+            let xyz_unrot = fem::rotation::apply(&r_inv, &xyz_glob);
+            let [x, _, z] = xyz_unrot;
+            let eps_tot_unrot = [
+                c * (x + cap_r),
+                0.0,
+                c * (x + cap_r),
+                0.0,
+                2.0 * c * z,
+                0.0,
+            ];
+            let eps_init_unrot = [0, 1, 2, 3, 4, 5].map(|k| eps_tot_unrot[k] - eps_e_unrot[k]);
+
+            gp_vec.push(GaussPointData {
+                xyz_ref: xyz_glob,
+                f: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                sigma: rotate_voigt_stress(&rot, &sig_unrot),
+                w_elastic_0: w_e0,
+                w_plastic_0: 0.0,
+                plastic_strain: 0.0,
+                eps_thermal: [0.0; 6],
+                eps_initial: fem::rotation::rotate_strain(&rot, &eps_init_unrot),
+            });
+        }
+        snap.insert_element(elem_label, gp_vec);
+    }
+
+    let center_station = 2_usize; // n_z_segs = 4 -> 5 corner stations, index 2 is center
+    let mut cfg = DomainConfig {
+        front_nodes: fix.front_nodes.clone(),
+        closed_loop: false,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: rotate_vec(&rot, [0.0, 1.0, 0.0]),
+        advance_hint: AdvanceHint::Direction(rotate_vec(&rot, [1.0, 0.0, 0.0])),
+        curvature_mode: CurvatureMode::Circular,
+        q_profile: QProfile::PointwiseStation {
+            style: fracture_engine::PointwiseStyle::SingleStation(center_station),
+            order: fracture_engine::FrontQOrder::Quadratic,
+            include_midside_stations: false,
+        },
+        min_ring: 1,
+        max_ring: 5,
+        summary_ring_range: (2, 5),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::EigenstrainGradient {
+            include_j_init: true,
+        },
+        include_j_therm: true,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+        ..DomainConfig::default()
+    };
+
+    let res_on = PreparedDomain::new(&fix.ctx, cfg.clone())
+        .unwrap()
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    for r in &res_on.stations[0].rings {
+        if (2..=5).contains(&r.ring) {
+            assert!(r.j_mech.abs() > 1.0e-3, "expected non-trivial j_mech");
+            let rel = r.j_total.abs() / r.j_mech.abs();
+            assert!(
+                rel < 5.0e-4,
+                "curved moving-triad cancellation failed on ring {}: j_mech={}, j_init={}, j_total={} (rel={rel:.3e})",
+                r.ring,
+                r.j_mech,
+                r.j_init_or_j7_j8,
+                r.j_total
+            );
+        }
+    }
+
+    cfg.residual = ResidualFormulation::EigenstrainGradient {
+        include_j_init: false,
+    };
+    let res_off = PreparedDomain::new(&fix.ctx, cfg)
+        .unwrap()
+        .evaluate_j(&snap, StepMetadata { step_index: 0 })
+        .unwrap();
+    for r in &res_off.stations[0].rings {
+        if (2..=5).contains(&r.ring) {
+            assert_eq!(r.j_init_or_j7_j8, 0.0);
+            assert!((r.j_total - r.j_mech).abs() < 1.0e-14);
+        }
+    }
+}
