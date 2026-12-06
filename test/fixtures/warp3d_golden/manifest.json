@@ -72,6 +72,46 @@
       "path": "bm01_plate_at08_ac10_bending.json",
       "sha256": "c93b40b541a039c682c9096a0d3f7f6ad754482edb4a972e0dcfc299dc3b064f",
       "bytes": 3936
+    },
+    {
+      "name": "bm01b_penny_tilted45",
+      "path": "bm01b_penny_tilted45.json",
+      "sha256": "a0369c3cb03e9bead05c4c8073fdb9a4d70daa84a8d59f5e1adb1385cd9a9cd8"
+    },
+    {
+      "name": "bm02_inclined_ellip45",
+      "path": "bm02_inclined_ellip45.json",
+      "sha256": "a8359208bc4ca24a5cffee9c2695b32aa4c1af61ca6dab190a82eb86ee24ef88"
+    },
+    {
+      "name": "bm02_penny_face_press",
+      "path": "bm02_penny_face_press.json",
+      "sha256": "6a9bf39c71168848b942037b0700e3c196ed190c54a83ad1d1a5448fc412e28e"
+    },
+    {
+      "name": "bm02_slanted_beta45",
+      "path": "bm02_slanted_beta45.json",
+      "sha256": "5203af9b11d7dfb0be66d0895ff3774f0d42b79419f6c8a28bb6fada91b5b727"
+    },
+    {
+      "name": "bm03_cyl_rt10_tension",
+      "path": "bm03_cyl_rt10_tension.json",
+      "sha256": "331683aed415f5feb46f6f9dfbb04b7e9b9a7a0f806a4997457f325ecf7e45fa"
+    },
+    {
+      "name": "bm03_plate_at02_ac02_face_p0",
+      "path": "bm03_plate_at02_ac02_face_p0.json",
+      "sha256": "de06f62ccf433e7b3fd04cd87efa0790cbb5bd2bd2da075e585f6fdfcca5aebc"
+    },
+    {
+      "name": "bm03_plate_at02_ac02_tension",
+      "path": "bm03_plate_at02_ac02_tension.json",
+      "sha256": "c07bd1c8bdac6af0acd94d4125d8f7a11d36bd4326a4cd99a7ab92bf9b79d1e2"
+    },
+    {
+      "name": "bm03_plate_at04_ac04_face_p0",
+      "path": "bm03_plate_at04_ac04_face_p0.json",
+      "sha256": "397d38a17604a6f042767e662948ed8a17cf0e38ecf9e7f89eb517f91c8ef64c"
     }
   ]
 }

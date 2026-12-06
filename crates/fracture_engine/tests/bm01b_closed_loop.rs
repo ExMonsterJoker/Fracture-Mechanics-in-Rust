@@ -13,13 +13,14 @@ use std::f64::consts::PI;
 
 use fem::snapshot::GaussPointSnapshot;
 use fracture_engine::{
-    AdvanceHint, CurvatureMode, DEFAULT_BOX_TOL_RELAT, DomainConfig, FieldCraftContext,
-    FractureStepResult, FrontOrder, FrontQOrder, InteractionOutcome, KinematicsMode,
-    PlaneConstraint, PointwiseStyle, PreparedDomain, QProfile, ResidualFormulation, StepMetadata,
-    SymmetryPlane,
+    AdvanceHint, CurvatureMode, DEFAULT_BOX_TOL_RELAT, DomainConfig, FaceTractionField,
+    FieldCraftContext, FractureStepResult, FrontOrder, FrontQOrder, InteractionOutcome,
+    KinematicsMode, PlaneConstraint, PointwiseStyle, PreparedDomain, QProfile,
+    ResidualFormulation, StepMetadata, SymmetryPlane, apply_consistent_face_tractions,
 };
 use model::{
-    BoundaryCondition, Elastic, Material, NonlinearStatic, Procedure, Step, Symmetry, Target,
+    BoundaryCondition, Elastic, ElementFace, Material, NonlinearStatic, Procedure, Step, Symmetry,
+    Target,
 };
 use solver::{Limits, NonlinearOptions, solve_nonlinear_with};
 
@@ -493,4 +494,347 @@ fn bm01b_penny_three_mesh_observed_order_p_obs() {
         e_t_fine < e_t_med && e_t_med < e_t_coarse,
         "non-monotonic T_11 convergence: e_coarse={e_t_coarse:.4e}, e_med={e_t_med:.4e}, e_fine={e_t_fine:.4e}"
     );
+}
+
+/// Complete elliptic integral of the first kind `K(k)` via AGM.
+fn elliptic_k(k: f64) -> f64 {
+    let mut a = 1.0_f64;
+    let mut b = (1.0 - k * k).sqrt();
+    for _ in 0..32 {
+        let a_next = 0.5 * (a + b);
+        let b_next = (a * b).sqrt();
+        if (a - b).abs() < 1e-15 {
+            return 0.5 * PI / a_next;
+        }
+        a = a_next;
+        b = b_next;
+    }
+    0.5 * PI / a
+}
+
+/// Solve a full 360-deg embedded crack fixture under arbitrary uniform remote stress
+/// `[s_xx, s_yy, s_zz, s_xy, s_xz, s_yz]` applied on all 6 outer faces.
+fn solve_full_3d_remote_stress(
+    fixture: &CrackMeshFixture,
+    poisson: f64,
+    curvature_mode: CurvatureMode,
+    stress: [f64; 6],
+) -> FractureStepResult {
+    let mat = Material {
+        elastic: Some(Elastic::Isotropic {
+            young: E,
+            poisson,
+        }),
+        ..Material::default()
+    };
+    let mut m = fixture.to_model(mat);
+
+    m.add_boundary_condition(
+        "pin_0",
+        BoundaryCondition::Displacement {
+            target: Target::Set("pin_0".into()),
+            values: [Some(0.0), Some(0.0), Some(0.0), None, None, None],
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition(
+        "pin_1",
+        BoundaryCondition::Displacement {
+            target: Target::Set("pin_1".into()),
+            values: [None, Some(0.0), Some(0.0), None, None, None],
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition(
+        "pin_2",
+        BoundaryCondition::Displacement {
+            target: Target::Set("pin_2".into()),
+            values: [None, Some(0.0), None, None, None, None],
+        },
+    )
+    .unwrap();
+
+    let mut step = Step::new(
+        "Elastic",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            nonlinear_geometry: false,
+            initial_increment: 1.0,
+            max_increments: 1,
+            ..NonlinearStatic::default()
+        }),
+    );
+    step.output.clear();
+    step.boundary_conditions.insert("pin_0".into());
+    step.boundary_conditions.insert("pin_1".into());
+    step.boundary_conditions.insert("pin_2".into());
+
+    let [sxx, syy, szz, sxy, sxz, syz] = stress;
+    let face_normals: [(&str, [f64; 3]); 6] = [
+        ("outer_px", [1.0, 0.0, 0.0]),
+        ("outer_nx", [-1.0, 0.0, 0.0]),
+        ("outer_py", [0.0, 1.0, 0.0]),
+        ("outer_ny", [0.0, -1.0, 0.0]),
+        ("outer_pz", [0.0, 0.0, 1.0]),
+        ("outer_nz", [0.0, 0.0, -1.0]),
+    ];
+    for (key, n) in face_normals {
+        if let Some(faces) = fixture.face_sets.get(key) {
+            let ef: Vec<ElementFace> = faces
+                .iter()
+                .map(|&(element, face)| ElementFace { element, face })
+                .collect();
+            if ef.is_empty() {
+                continue;
+            }
+            let t = [
+                sxx * n[0] + sxy * n[1] + sxz * n[2],
+                sxy * n[0] + syy * n[1] + syz * n[2],
+                sxz * n[0] + syz * n[1] + szz * n[2],
+            ];
+            let _ = apply_consistent_face_tractions(
+                &mut m,
+                &mut step,
+                &ef,
+                FaceTractionField::traction(move |_| t),
+                key,
+            )
+            .unwrap();
+        }
+    }
+
+    m.add_step(step, None).unwrap();
+
+    let ctx = FieldCraftContext::from_model(&m, "Elastic", &[], false).unwrap();
+    let cfg = DomainConfig {
+        front_nodes: fixture.front_nodes.clone(),
+        closed_loop: true,
+        front_order: FrontOrder::Quadratic,
+        crack_plane_normal: [0.0, 1.0, 0.0],
+        advance_hint: AdvanceHint::AwayFromPoint([0.0, 0.0, 0.0]),
+        tangent_override: None,
+        curvature_mode,
+        q_profile: QProfile::PointwiseStation {
+            style: PointwiseStyle::Auto,
+            order: FrontQOrder::Linear,
+            include_midside_stations: false,
+        },
+        min_ring: 1,
+        max_ring: fixture.n_rings,
+        summary_ring_range: (2, fixture.n_rings),
+        symmetry: SymmetryPlane::None,
+        kinematics: KinematicsMode::SmallStrain,
+        plane_constraint: PlaneConstraint::PlaneStrain,
+        residual: ResidualFormulation::None,
+        include_j_therm: false,
+        box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+    };
+    let domain = PreparedDomain::new(&ctx, cfg).unwrap();
+
+    let mut eval_out: Option<FractureStepResult> = None;
+    let mut observer = |snap: &dyn GaussPointSnapshot| -> solver::Result<()> {
+        eval_out = Some(
+            domain
+                .evaluate_all(snap, StepMetadata { step_index: 0 })
+                .map_err(|e| solver::Error::Invalid(e.to_string()))?,
+        );
+        Ok(())
+    };
+    solve_nonlinear_with(
+        &m,
+        Some("Elastic"),
+        &Limits {
+            max_factor_entries: 750_000_000,
+            ..Limits::default()
+        },
+        NonlinearOptions {
+            initial: None,
+            observer: Some(&mut observer),
+        },
+    )
+    .unwrap();
+    eval_out.unwrap()
+}
+
+#[test]
+fn bm01b_tilted_penny_kassir_sih_mixed_mode() {
+    let fix: CrackMeshFixture =
+        load_gzip_json_verified(MANIFEST_MESHES, "bm01b_penny_full").unwrap();
+    let a = fix.geometry["a"];
+    let norm_k = SIGMA_0 * (PI * a).sqrt();
+
+    for &(beta_deg, nu) in &[(45.0_f64, 0.25_f64), (45.0, 0.30), (30.0, 0.30), (60.0, 0.30)] {
+        let beta = beta_deg.to_radians();
+        let (sb, cb) = beta.sin_cos();
+        let stress = [
+            SIGMA_0 * cb * cb,
+            SIGMA_0 * sb * sb,
+            0.0,
+            SIGMA_0 * sb * cb,
+            0.0,
+            0.0,
+        ];
+        let res = solve_full_3d_remote_stress(&fix, nu, CurvatureMode::Circular, stress);
+
+        let ki_exact = (2.0 / PI) * norm_k * sb * sb;
+        let kii_amp = (4.0 / (PI * (2.0 - nu))) * norm_k * sb * cb;
+        let kiii_amp = (4.0 * (1.0 - nu) / (PI * (2.0 - nu))) * norm_k * sb * cb;
+
+        let mut max_kii = 0.0_f64;
+        let mut max_kiii = 0.0_f64;
+        for st in &res.stations {
+            let spread = st.ring_spread_pct.expect("ring_spread_pct");
+            assert!(
+                spread < 0.5,
+                "beta={beta_deg} nu={nu} st={} ring_spread={spread:.4}% >= 0.5%",
+                st.station_index
+            );
+            let InteractionOutcome::Computed(int_res) = &st.interaction else {
+                panic!("expected Computed interaction outcome");
+            };
+            let ec_err = int_res
+                .energy_consistency_rel_err
+                .expect("energy_consistency_rel_err");
+            assert!(
+                ec_err < 0.005,
+                "beta={beta_deg} nu={nu} st={} energy consistency err={ec_err:.4e} >= 0.5%",
+                st.station_index
+            );
+            let ki_err = (int_res.k_i - ki_exact).abs() / ki_exact;
+            assert!(
+                ki_err < 0.01,
+                "beta={beta_deg} nu={nu} st={} K_I={} expected {ki_exact} (err={:.3}%)",
+                st.station_index,
+                int_res.k_i,
+                100.0 * ki_err
+            );
+            max_kii = max_kii.max(int_res.k_ii.abs());
+            max_kiii = max_kiii.max(int_res.k_iii.abs());
+        }
+        let kii_err = (max_kii - kii_amp).abs() / kii_amp;
+        let kiii_err = (max_kiii - kiii_amp).abs() / kiii_amp;
+        assert!(
+            kii_err < 0.01,
+            "beta={beta_deg} nu={nu} K_II,max={max_kii} expected {kii_amp} (err={:.3}%)",
+            100.0 * kii_err
+        );
+        assert!(
+            kiii_err < 0.01,
+            "beta={beta_deg} nu={nu} K_III,max={max_kiii} expected {kiii_amp} (err={:.3}%)",
+            100.0 * kiii_err
+        );
+        if (beta_deg - 45.0).abs() < 1e-9 && (nu - 0.30).abs() < 1e-9 {
+            let golden: crate::common::Warp3dGoldenFixture = crate::common::load_json_verified(
+                "test/fixtures/warp3d_golden/manifest.json",
+                "bm01b_penny_tilted45",
+            )
+            .unwrap();
+            for gs in &golden.stations {
+                let st = &res.stations[gs.station_index];
+                let InteractionOutcome::Computed(ir) = &st.interaction else {
+                    panic!("expected Computed");
+                };
+                let j_err = (st.j_mean - gs.j_avg).abs() / gs.j_avg;
+                let ki_err = (ir.k_i - gs.k_i).abs() / gs.k_i;
+                assert!(j_err < 0.005, "WARP3D J err={:.4}%", 100.0 * j_err);
+                assert!(ki_err < 0.005, "WARP3D K_I err={:.4}%", 100.0 * ki_err);
+            }
+        }
+    }
+}
+
+#[test]
+fn bm01b_elliptical_shear_he_hutchinson() {
+    let fix: CrackMeshFixture =
+        load_gzip_json_verified(MANIFEST_MESHES, "bm01b_ellip_ac05_full").unwrap();
+    let a = fix.geometry["a"];
+    let c = fix.geometry["c"];
+    let nu = 0.30_f64;
+    let kp = a / c;
+    let k = (1.0 - kp * kp).sqrt();
+    let e_k = elliptic_k(k);
+    let e_e = elliptic_e(k);
+    let d1 = (k * k - nu) * e_e + nu * kp * kp * e_k;
+    let d2 = (k * k + nu * kp * kp) * e_e - nu * kp * kp * e_k;
+    let tau_0 = 100.0_f64;
+    let norm_k = tau_0 * (PI * a).sqrt();
+
+    // Case 1: remote shear sigma_xy = tau_0 (parallel to major axis c)
+    let res_xy = solve_full_3d_remote_stress(
+        &fix,
+        nu,
+        CurvatureMode::Auto,
+        [0.0, 0.0, 0.0, tau_0, 0.0, 0.0],
+    );
+    // Case 2: remote shear sigma_yz = tau_0 (parallel to minor axis a)
+    let res_yz = solve_full_3d_remote_stress(
+        &fix,
+        nu,
+        CurvatureMode::Auto,
+        [0.0, 0.0, 0.0, 0.0, 0.0, tau_0],
+    );
+
+    for (label, res, is_major) in [("sigma_xy", &res_xy, true), ("sigma_yz", &res_yz, false)] {
+        let mut max_kii_num = 0.0_f64;
+        let mut max_kiii_num = 0.0_f64;
+        let mut max_kii_ref = 0.0_f64;
+        let mut max_kiii_ref = 0.0_f64;
+        for st in &res.stations {
+            let [x, _, z] = st.coords;
+            let phi = (z / a).atan2(x / c);
+            let (sp, cp) = phi.sin_cos();
+            let denom = (kp * kp * cp * cp + sp * sp).powf(0.25);
+            let (kii_ref, kiii_ref) = if is_major {
+                (
+                    norm_k * k * k * kp * cp.abs() / (d1 * denom),
+                    norm_k * (1.0 - nu) * k * k * sp.abs() / (d1 * denom),
+                )
+            } else {
+                (
+                    norm_k * k * k * sp.abs() / (d2 * denom),
+                    norm_k * (1.0 - nu) * k * k * kp * cp.abs() / (d2 * denom),
+                )
+            };
+            max_kii_ref = max_kii_ref.max(kii_ref);
+            max_kiii_ref = max_kiii_ref.max(kiii_ref);
+
+            let spread = st.ring_spread_pct.expect("ring_spread_pct");
+            assert!(
+                spread < 0.5,
+                "{label} st={} ring_spread={spread:.4}% >= 0.5%",
+                st.station_index
+            );
+            let InteractionOutcome::Computed(int_res) = &st.interaction else {
+                panic!("expected Computed interaction outcome");
+            };
+            let ec_err = int_res
+                .energy_consistency_rel_err
+                .expect("energy_consistency_rel_err");
+            assert!(
+                ec_err < 0.005,
+                "{label} st={} energy consistency err={ec_err:.4e} >= 0.5%",
+                st.station_index
+            );
+            let k_eff = (int_res.k_ii.powi(2) + int_res.k_iii.powi(2)).sqrt();
+            assert!(
+                int_res.k_i.abs() / k_eff.max(1.0) < 1e-3,
+                "{label} st={} spurious K_I={}",
+                st.station_index,
+                int_res.k_i
+            );
+            max_kii_num = max_kii_num.max(int_res.k_ii.abs());
+            max_kiii_num = max_kiii_num.max(int_res.k_iii.abs());
+        }
+        let err_ii = (max_kii_num - max_kii_ref).abs() / max_kii_ref;
+        let err_iii = (max_kiii_num - max_kiii_ref).abs() / max_kiii_ref;
+        assert!(
+            err_ii < 0.01,
+            "{label} K_II,max={max_kii_num} expected {max_kii_ref} (err={:.3}%)",
+            100.0 * err_ii
+        );
+        assert!(
+            err_iii < 0.01,
+            "{label} K_III,max={max_kiii_num} expected {max_kiii_ref} (err={:.3}%)",
+            100.0 * err_iii
+        );
+    }
 }
