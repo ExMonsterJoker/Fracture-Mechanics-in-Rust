@@ -26,13 +26,13 @@ fn build_tridiagonal_csr(n: usize, diag: f64, off: f64) -> solver::sparse::Csr {
 
 fn csr_matvec(a: &solver::sparse::Csr, x: &[f64]) -> Vec<f64> {
     let mut y = vec![0.0_f64; a.n];
-    for i in 0..a.n {
+    for (i, yi) in y.iter_mut().enumerate() {
         let (cols, vals) = a.row(i);
         let mut sum = 0.0_f64;
         for (&c, &v) in cols.iter().zip(vals.iter()) {
             sum += v * x[c];
         }
-        y[i] = sum;
+        *yi = sum;
     }
     y
 }

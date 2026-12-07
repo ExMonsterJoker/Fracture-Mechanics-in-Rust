@@ -54,8 +54,7 @@ fn bm00a_macneal_harder_hex8_distinct_shear_patch_test() {
     .unwrap();
     m.add_step(model::Step::new("Step", model::Procedure::Static {}), None).unwrap();
 
-    for i in 0..8 {
-        let [x, y, z] = nodes[i];
+    for (i, &[x, y, z]) in nodes[..8].iter().enumerate() {
         let u = 1e-3 * (x + 0.2 * y + 0.5 * z);
         let v = 1e-3 * (0.2 * x + y + 0.8 * z);
         let w = 1e-3 * (0.5 * x + 0.8 * y + z);
@@ -136,9 +135,7 @@ fn bm00a_collapsed_quarter_point_hex20_wedge_sweeps_and_quadrature() {
     let mu = e_mod / (2.0 * (1.0 + nu));
     let mut c_mat = [[0.0_f64; 6]; 6];
     for i in 0..3 {
-        for j in 0..3 {
-            c_mat[i][j] = lam;
-        }
+        c_mat[i][..3].fill(lam);
         c_mat[i][i] += 2.0 * mu;
         c_mat[i + 3][i + 3] = mu;
     }
@@ -179,11 +176,11 @@ fn bm00a_collapsed_quarter_point_hex20_wedge_sweeps_and_quadrature() {
             ];
             // Canonical Voigt order: (xx, yy, zz, xy, xz, yz)
             let mut b = [[0.0_f64; 60]; 6];
-            for a in 0..20 {
+            for (a, d_xi_a) in d_xi.iter().enumerate() {
                 let mut dn = [0.0_f64; 3];
                 for i in 0..3 {
                     for j in 0..3 {
-                        dn[i] += d_xi[a][j] * inv_j[j][i];
+                        dn[i] += d_xi_a[j] * inv_j[j][i];
                     }
                 }
                 let col = 3 * a;

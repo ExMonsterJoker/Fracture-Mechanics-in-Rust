@@ -3036,3 +3036,173 @@ fn bm01a_finite_strain_degenerate_f_guard() {
         Err(FractureError::SnapshotError(fem::Error::Degenerate(_)))
     ));
 }
+
+fn assert_step_result_bit_identical(
+    a: &fracture_engine::FractureStepResult,
+    b: &fracture_engine::FractureStepResult,
+) {
+    assert_eq!(a.schema_version, b.schema_version);
+    assert_eq!(a.step_index, b.step_index);
+    assert_eq!(a.increment, b.increment);
+    assert_eq!(a.load_factor.to_bits(), b.load_factor.to_bits());
+    assert_eq!(a.kinematics_mode, b.kinematics_mode);
+    assert_eq!(a.plane_constraint, b.plane_constraint);
+    assert_eq!(a.summary_ring_range, b.summary_ring_range);
+    assert_eq!(a.stations.len(), b.stations.len());
+
+    for (sa, sb) in a.stations.iter().zip(&b.stations) {
+        assert_eq!(sa.station_index, sb.station_index);
+        assert_eq!(sa.front_node, sb.front_node);
+        for k in 0..3 {
+            assert_eq!(sa.coords[k].to_bits(), sb.coords[k].to_bits());
+            assert_eq!(sa.triad.origin[k].to_bits(), sb.triad.origin[k].to_bits());
+            assert_eq!(sa.triad.axes[0][k].to_bits(), sb.triad.axes[0][k].to_bits());
+            assert_eq!(sa.triad.axes[1][k].to_bits(), sb.triad.axes[1][k].to_bits());
+            assert_eq!(sa.triad.axes[2][k].to_bits(), sb.triad.axes[2][k].to_bits());
+        }
+        assert_eq!(sa.arc_length.to_bits(), sb.arc_length.to_bits());
+        assert_eq!(sa.kappa.to_bits(), sb.kappa.to_bits());
+        assert_eq!(sa.e33.to_bits(), sb.e33.to_bits());
+        assert_eq!(sa.j_mean.to_bits(), sb.j_mean.to_bits());
+        assert_eq!(sa.k_j.to_bits(), sb.k_j.to_bits());
+        assert_eq!(
+            sa.ring_spread_pct.map(f64::to_bits),
+            sb.ring_spread_pct.map(f64::to_bits)
+        );
+        assert_eq!(sa.rings.len(), sb.rings.len());
+        for (ra, rb) in sa.rings.iter().zip(&sb.rings) {
+            assert_eq!(ra.ring, rb.ring);
+            assert_eq!(ra.j_mech.to_bits(), rb.j_mech.to_bits());
+            assert_eq!(ra.j_therm.to_bits(), rb.j_therm.to_bits());
+            assert_eq!(ra.j_init_or_j7_j8.to_bits(), rb.j_init_or_j7_j8.to_bits());
+            assert_eq!(ra.j_face.to_bits(), rb.j_face.to_bits());
+            assert_eq!(ra.j_total.to_bits(), rb.j_total.to_bits());
+            assert_eq!(ra.a_q.to_bits(), rb.a_q.to_bits());
+            assert_eq!(ra.symmetry_factor.to_bits(), rb.symmetry_factor.to_bits());
+        }
+        match (&sa.interaction, &sb.interaction) {
+            (InteractionOutcome::NotRequested, InteractionOutcome::NotRequested) => {}
+            (InteractionOutcome::Inapplicable(da), InteractionOutcome::Inapplicable(db)) => {
+                assert_eq!(da, db);
+            }
+            (InteractionOutcome::Computed(ia), InteractionOutcome::Computed(ib)) => {
+                assert_eq!(ia.k_i.to_bits(), ib.k_i.to_bits());
+                assert_eq!(ia.k_ii.to_bits(), ib.k_ii.to_bits());
+                assert_eq!(ia.k_iii.to_bits(), ib.k_iii.to_bits());
+                assert_eq!(ia.t_11.to_bits(), ib.t_11.to_bits());
+                assert_eq!(ia.t_33.to_bits(), ib.t_33.to_bits());
+                assert_eq!(ia.j_from_k.to_bits(), ib.j_from_k.to_bits());
+                assert_eq!(
+                    ia.energy_consistency_rel_err.map(f64::to_bits),
+                    ib.energy_consistency_rel_err.map(f64::to_bits)
+                );
+                assert_eq!(ia.rings.len(), ib.rings.len());
+                for (ira, irb) in ia.rings.iter().zip(&ib.rings) {
+                    assert_eq!(ira.ring, irb.ring);
+                    assert_eq!(ira.k_i.to_bits(), irb.k_i.to_bits());
+                    assert_eq!(ira.k_ii.to_bits(), irb.k_ii.to_bits());
+                    assert_eq!(ira.k_iii.to_bits(), irb.k_iii.to_bits());
+                    assert_eq!(ira.t_11.to_bits(), irb.t_11.to_bits());
+                    assert_eq!(ira.t_33.to_bits(), irb.t_33.to_bits());
+                }
+            }
+            _ => panic!("interaction outcome variant mismatch"),
+        }
+    }
+
+    assert_eq!(
+        serde_json::to_string(a).unwrap(),
+        serde_json::to_string(b).unwrap()
+    );
+}
+
+#[test]
+fn bm01a_zero_ulp_bit_identity_straight_and_curved() {
+    let k_i = 40.0 * 1000.0_f64.sqrt();
+    let k_ii = 25.0 * 1000.0_f64.sqrt();
+    let k_iii = 15.0 * 1000.0_f64.sqrt();
+    let t_11 = -80.0_f64;
+    let e33_prescribed = 2.0e-4_f64;
+    let rot_3d = rotation_matrix_euler(37.0, -22.0, 61.0);
+
+    let straight_radii = [0.60, 0.68, 0.76, 0.84, 0.92, 1.00];
+    let curved_radii = [0.012, 0.0136, 0.0152, 0.0168, 0.0184, 0.020];
+
+    let cases = [
+        ("straight", None, straight_radii, 2.0, 2),
+        ("curved", Some(1000.0), curved_radii, 4.0, 4),
+    ];
+
+    for (label, r_curv, radii, length, n_front) in cases {
+        let fix = build_hex20_tube_with_radii(
+            6,
+            24,
+            n_front,
+            radii[5],
+            Some(&radii),
+            length,
+            r_curv,
+            &rot_3d,
+        );
+        let snap = populate_williams_plus_t_snapshot(
+            &fix,
+            &rot_3d,
+            r_curv,
+            k_i,
+            k_ii,
+            k_iii,
+            t_11,
+            e33_prescribed,
+        );
+        let q_profile = if r_curv.is_some() {
+            QProfile::PointwiseStation {
+                style: fracture_engine::PointwiseStyle::Auto,
+                order: fracture_engine::FrontQOrder::Linear,
+                include_midside_stations: false,
+            }
+        } else {
+            QProfile::UniformFrontAdvance
+        };
+        let cfg = DomainConfig {
+            front_nodes: fix.front_nodes.clone(),
+            closed_loop: false,
+            front_order: FrontOrder::Quadratic,
+            crack_plane_normal: rotate_vec(&rot_3d, [0.0, 1.0, 0.0]),
+            advance_hint: AdvanceHint::Direction(rotate_vec(&rot_3d, [1.0, 0.0, 0.0])),
+            q_profile,
+            min_ring: 1,
+            max_ring: 5,
+            summary_ring_range: (2, 5),
+            symmetry: SymmetryPlane::None,
+            kinematics: KinematicsMode::SmallStrain,
+            plane_constraint: PlaneConstraint::PlaneStrain,
+            residual: ResidualFormulation::None,
+            include_j_therm: false,
+            box_tol_relat: DEFAULT_BOX_TOL_RELAT,
+            ..DomainConfig::default()
+        };
+        let dom_1 = PreparedDomain::new(&fix.ctx, cfg.clone()).unwrap();
+        let dom_2 = PreparedDomain::new(&fix.ctx, cfg).unwrap();
+        let meta = StepMetadata { step_index: 0 };
+
+        let j_1 = dom_1.evaluate_j(&snap, meta).unwrap();
+        let j_1b = dom_1.evaluate_j(&snap, meta).unwrap();
+        let j_2 = dom_2.evaluate_j(&snap, meta).unwrap();
+        assert_step_result_bit_identical(&j_1, &j_1b);
+        assert_step_result_bit_identical(&j_1, &j_2);
+
+        let i_1 = dom_1.evaluate_interaction(&snap, meta).unwrap();
+        let i_1b = dom_1.evaluate_interaction(&snap, meta).unwrap();
+        let i_2 = dom_2.evaluate_interaction(&snap, meta).unwrap();
+        assert_step_result_bit_identical(&i_1, &i_1b);
+        assert_step_result_bit_identical(&i_1, &i_2);
+
+        let all_1 = dom_1.evaluate_all(&snap, meta).unwrap();
+        let all_1b = dom_1.evaluate_all(&snap, meta).unwrap();
+        let all_2 = dom_2.evaluate_all(&snap, meta).unwrap();
+        assert_step_result_bit_identical(&all_1, &all_1b);
+        assert_step_result_bit_identical(&all_1, &all_2);
+
+        assert!(!all_1.stations.is_empty(), "{label} must have stations");
+    }
+}

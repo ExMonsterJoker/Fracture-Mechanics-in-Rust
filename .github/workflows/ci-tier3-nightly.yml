@@ -1,0 +1,32 @@
+name: Tier 3 — Nightly EPFM, GCI & Provenance Report
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  tier3:
+    name: Tier 3 Full EPFM, GCI & V&V Provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: BM-00f 50k/100k DOF RSS & NR Profile
+        run: cargo test --locked --test layer1a_reuse_gate bm00f --release --message-format=short -- --ignored --nocapture
+      - name: Tier 3 GCI, p_obs & EPFM suites
+        run: cargo test -p fracture_engine --release --locked --test bm01_surface_crack --test bm01b_closed_loop --test bm05_residual --test bm06_epfm --message-format=short -- --ignored --nocapture
+      - name: Generate V&V Provenance Report
+        run: cargo run -p fracture_engine --release --locked --example vv_report
+      - name: Upload V&V Provenance Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vv-report
+          path: |
+            artifacts/vv_report.json
+            artifacts/vv_report.md
+          if-no-files-found: error

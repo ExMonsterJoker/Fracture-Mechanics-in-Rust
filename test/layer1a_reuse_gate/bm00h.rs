@@ -20,6 +20,7 @@ const TOL_STEP0_RES: f64 = 1e-10;
 const TOL_ELASTIC_U: f64 = 1e-12;
 const TOL_AUTOFRETTAGE_SHIFT: f64 = 5e-3; // 0.5%
 
+#[allow(clippy::too_many_arguments)]
 fn shifted_legendre_plate_model(
     w: f64,
     h: f64,
@@ -315,6 +316,7 @@ fn bm00h_autofrettage_cylinder_unload_and_reimport() {
     let mut m = Model::default();
     let mut node_grid = vec![vec![vec![0_u32; 2]; nt + 1]; nr + 1];
     let mut next_node = 1_u32;
+    #[allow(clippy::needless_range_loop)]
     for k in 0..=1 {
         let z = (k as f64) * dz;
         for j in 0..=nt {

@@ -1,0 +1,17 @@
+name: Tier 2 — PR Reference & WARP3D Parity Regression
+
+on:
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  tier2:
+    name: Tier 2 Reference & WARP3D Golden Parity (--release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Tier 2 fracture_engine suite
+        run: cargo test -p fracture_engine --release --locked --test bm01b_closed_loop --test bm01c_q_symmetry --test bm01_surface_crack --test bm02_mixed_mode --test bm03_tstress_face --test bm04_thermal --test bm05_residual --test bm06_epfm --message-format=short

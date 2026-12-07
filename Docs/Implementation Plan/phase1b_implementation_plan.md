@@ -250,11 +250,11 @@ Fracture-Mechanics-in-Rust/
 
 Do not scaffold `crates/ffs_part9` (Phase 4) until every item below is verified:
 
-- [ ] All 11 WARP3D `di*.f` modules ported into stateless `crates/fracture_engine` with zero edits to Layer 1A (`326ec9a6`) and zero `HashMap` nondeterminism.
-- [ ] `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` remains 100% green (`0` regressions).
-- [ ] Tier 1 (`BM-01a`, fast `BM-01c`, unit tests) completes in `< 30 s` with `0` `clippy -D warnings`.
-- [ ] Tier 2 (`BM-01b`, `BM-01c`, `BM-01`, `BM-02`, `BM-03`, `BM-04`, `BM-05`) passes all analytical, journal, and WARP3D golden tolerances.
-- [ ] Tier 3 (`BM-05b`, `BM-06`, `BM-06a`, `BM-06b`) passes all EPFM, finite-strain, and pressurized-shell tolerances, including 3-grid $\text{GCI}_{\text{fine}} \le 0.3\%$ on `BM-01` and `BM-06` and $p_{\text{obs}}$ within $\pm 15\%$ on `BM-01b`.
-- [ ] Mechanical-only interaction-integral guard and crack-face traction/thermal exclusion guard verified by negative unit/integration tests.
-- [ ] All static meshes (`test/fixtures/meshes/`) and WARP3D golden JSONs (`test/fixtures/warp3d_golden/`) recorded with SHA-256 digests in `artifacts/vv_report.json`.
-- [ ] Public `FractureStepResult` API cleanly exports pointwise $(J_e, J_{\text{ep}}, K_I, K_{II}, K_{III}, T_{11}, T_{33})$ and ring-spread diagnostics required by `crates/ffs_part9` (Method A/B/C, §9G.5, Annex 9H).
+- [x] All 11 WARP3D `di*.f` modules ported into stateless `crates/fracture_engine` with zero edits to Layer 1A (`326ec9a6`) and zero `HashMap` nondeterminism.
+- [x] `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` remains 100% green (`0` regressions).
+- [x] Tier 1 (`BM-01a`, fast `BM-01c`, unit tests) completes in `< 30 s` with `0` `clippy -D warnings`.
+- [x] Tier 2 (`BM-01b`, `BM-01c`, `BM-01`, `BM-02`, `BM-03`, `BM-04`, `BM-05`) passes all analytical, journal, and WARP3D golden tolerances.
+- [x] Tier 3 (`BM-05b`, `BM-06`, `BM-06a`, `BM-06b`) passes all EPFM, finite-strain, and pressurized-shell tolerances, including 3-grid $\text{GCI}_{\text{fine}} \le 0.3\%$ on `BM-01` and `BM-06` and $p_{\text{obs}}$ within $\pm 15\%$ on `BM-01b`.
+- [x] Mechanical-only interaction-integral guard and crack-face traction/thermal exclusion guard verified by negative unit/integration tests.
+- [x] All static meshes (`test/fixtures/meshes/`) and WARP3D golden JSONs (`test/fixtures/warp3d_golden/`) recorded with SHA-256 digests in `artifacts/vv_report.json`.
+- [x] Public `FractureStepResult` API cleanly exports pointwise $(J_e, J_{\text{ep}}, K_I, K_{II}, K_{III}, T_{11}, T_{33})$ and ring-spread diagnostics required by `crates/ffs_part9` (Method A/B/C, §9G.5, Annex 9H).
