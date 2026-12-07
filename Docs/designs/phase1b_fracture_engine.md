@@ -1,7 +1,7 @@
 # Phase 1B Stateless 3D Fracture Engine (`crates/fracture_engine`)
 
 *   **Author:** ExMonsterJoker
-*   **Status:** Proposed
+*   **Status:** Implemented & Verified (Phase 1B Complete)
 *   **Date:** 2026-12-05
 
 --------------------------------------------------------------------------------
@@ -43,7 +43,11 @@ Phase 0 (`BM-00a`–`BM-00i`) established verified Layer 1A continuum outputs ($
 
 ## Open Questions
 
-None. All brainstorm blockers and the finite-strain `InitialStateJ7J8` boundary decision (rejected via `UnsupportedFiniteStrainCombination`) are resolved.
+None. All brainstorm blockers and Phase 1B implementation decisions are resolved:
+*   **Finite-strain + `InitialStateJ7J8`:** Rejected statically in `PreparedDomain::new` and at runtime via `UnsupportedFiniteStrainCombination`.
+*   **`Flow::Table` vs. `mm02.f` (`BM-06`, `BM-06b`):** Incremental $J_2$ (`Flow::Table`) is gated against WARP3D `mises` (`< 0.65%` C(T), `< 1.5%` SE(B)/pipe); `mm02.f` deformation plasticity (and `BM-06b` `a/c = 1/3`) are deferred to Phase 5 (`DOC-06 §3.7`).
+*   **`BM-06a` True SSY Domain:** Gated at $R = 300\,000\,b_0$ over 40 steps to $K_I/(\sigma_0\sqrt{b_0}) = 80$ ($\delta_t/b_0 \approx 4.9\times$), avoiding WARP3D updated-Lagrangian tip inversion at Step 26/40.
+*   **`DOC-06 §4.4` Category 3/4 Dispositions:** `BM-03` (Lewis & Wang S8R cross-checked under `PlaneStress`; 3D solid `PlaneStrain` vs. WARP3D), `BM-04` (`Y_th = +0.1326, +0.0950, +0.0665`), `BM-05` (`Y_P2 = 0.7955, 0.5700, 0.3992`; `Y_cos = 1.0856, 0.9517, 0.7300`), and `BM-06b` (`API 579-1` Table 9B.12 + `API 579-A (2025)` Table 6 cross-check) are recorded in `DOC-06 §3` and `vv_report.rs`.
 
 ## Critical User Journeys (CUJs)
 
@@ -404,20 +408,20 @@ All changes execute strictly inside `Fracture-Mechanics-in-Rust` (`./`) in five 
 *   **Proposed Changes:**
     *   `bm04_thermal.rs`: Isothermal thermal-shock SECP & hollow cylinder (`J_therm` OFF diverges `> 15%`, ON spread `< 1.0%`, weight-function `< 1.5%`, WARP3D `< 1.0%`).
     *   `bm05_residual.rs`: Step-0 $P_2$/cosine SECP (`baseline: None` at Step 0 preserving $W_{p,0}$ and recovering non-zero $J_{I,\text{res}}$), Gadallah butt-weld (`< 1.5%`), and `BM-05b` non-monotonic `NonlinearStatic::load_path` (`0 -> 1.0 -> 0.5 -> 1.1`, omitting $J_{\text{init}}$ diverges `> 30%`, Rings 2–6 spread `< 2.0%`, `evaluate_all` returns `InteractionOutcome::Inapplicable`).
-    *   `bm06_epfm.rs`: `BM-06` 1T C(T) 3-grid $\text{GCI}_{\text{fine}} \le 0.3\%$ + SE(B) (`Flow::Table` $N \ge 50$, EPRI/WARP3D `< 1.5%`, NUREG/CR-6317 `< 2.0%`), `BM-06a` 40-step finite-strain blunt-notch SSY (custom `summary_ring_range` $r > 5\delta_t$, spread `< 1.0%`, vs. $K_I^2/E'$, WARP3D, and Hex8 `hybrid` vs. Hex20 `< 1.5%`), and `BM-06b` small-strain pressurized pipe bore + crack-face pressure (Raju-Newman `< 2.5%`, Quest `< 3.0%`, WARP3D `< 1.5%`).
+    *   `bm06_epfm.rs`: `BM-06` 1T C(T) 3-grid $\text{GCI}_{\text{fine}} \le 0.3\%$ + SE(B) (`Flow::Table` $N \ge 50$ vs. WARP3D `mises` `< 0.65%` C(T) / `< 1.5%` SE(B), NUREG/CR-6317 `< 2.0%`; `mm02.f` deferred to Phase 5 per `DOC-06 §3.7`), `BM-06a` 40-step finite-strain blunt-notch SSY ($R = 300\,000\,b_0$ to $K_I/(\sigma_0\sqrt{b_0}) = 80$, custom `summary_ring_range` $r > 5\delta_t$, spread `< 1.0%`, vs. $K_I^2/E'$, WARP3D, and Hex8 `hybrid` vs. Hex20 `< 1.5%`), and `BM-06b` small-strain pressurized pipe ($a/c = 0.4$) bore + crack-face pressure (`API 579-1` Table 9B.12 `< 2.5%`, WARP3D `mises` `< 1.5%`, `API 579-A (2025)` Table 6 cross-check, `mm02.f` & `a/c = 1/3` deferred per `DOC-06 §3.7`).
 
 --------------------------------------------------------------------------------
 
 #### Stage 4 — Three-Tier CI, Determinism/Guard Audit & Documentation Sync
 
-##### 19. `./crates/fracture_engine/tests/determinism_and_guards.rs` (Create)
+##### 19. `./crates/fracture_engine/tests/{stage0_scaffolding.rs,bm01a_code_verif.rs}` (Determinism & Negative Guards)
 *   **Type / Scope:** Tier 1 determinism & negative guard verification suite.
-*   **Proposed Changes:** Assert `0` ULP bit-identity across repeated evaluations on the same architecture; verify negative tests for `InhomogeneousElasticDomain` (including optional `test54`/`test61` FGM guard), `UnsupportedFiniteStrainCombination` (static + runtime `eps_thermal`/`eps_initial` + `evaluate_interaction`), `CombinedFaceTractionAndThermal`, `MechanicalOnlyViolation` (all 6 triggers), `InvalidBaselineIncrement`, `UnsupportedLoadSchedule`, `StepLoadLimitExceeded`, and `UnsupportedTangentialTractionInTStress`.
+*   **Proposed Changes:** Assert `0` ULP bit-identity across repeated evaluations on the same architecture (`bm01a_code_verif`); verify negative tests for `InhomogeneousElasticDomain` (including optional `test54`/`test61` FGM guard), `UnsupportedFiniteStrainCombination` (static + runtime `eps_thermal`/`eps_initial` + `evaluate_interaction`), `CombinedFaceTractionAndThermal`, `MechanicalOnlyViolation` (all 6 triggers), `InvalidBaselineIncrement`, `UnsupportedLoadSchedule`, `StepLoadLimitExceeded`, and `UnsupportedTangentialTractionInTStress` (`stage0_scaffolding`).
 
 ##### 20. `./.github/workflows/{ci-tier1.yml,ci-tier2-pr.yml,ci-tier3-nightly.yml}` (Create), `./crates/fracture_engine/examples/vv_report.rs` (Create), & `./.github/workflows/phase0_ci.yml` (Delete)
 *   **Type / Scope:** Three-tier GitHub Actions Linux CI (`DOC-06 Rev 4` §4), provenance report emitter, and Phase 0 workflow retirement.
 *   **Proposed Changes:**
-    *   `ci-tier1.yml` (push/PR, `< 30 s`, Rust `>= 1.95`, `--locked`): run `layer1a_reuse_gate`, `fracture_engine --lib`, `bm01a_code_verif`, fast `bm01c_q_symmetry`, `determinism_and_guards`, and `cargo clippy --workspace --all-targets -- -D warnings`.
+    *   `ci-tier1.yml` (push to `main`/`develop` & PR, `< 30 s`, Rust `>= 1.95`, `--release --locked`): run `layer1a_reuse_gate`, `fracture_engine --lib`, `stage0_scaffolding`, `bm01a_code_verif`, `bm01c_q_symmetry`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
     *   `ci-tier2-pr.yml` (PRs to `develop`/`main`): run `BM-01b`, full `BM-01c`, and `BM-01`–`BM-05` + WARP3D golden JSON parity.
     *   `examples/vv_report.rs`: minimal, single-purpose provenance emitter binary (`cargo run -p fracture_engine --release --locked --example vv_report`) that reads both fixture manifests and Tier 1–3 test summary outputs directly (no generic reporting framework) to emit workspace and `fieldcraft-WARP3D` Git SHAs, fixture SHA-256 digests, and benchmark metrics into `artifacts/vv_report.json` and `artifacts/vv_report.md`.
     *   `ci-tier3-nightly.yml` (nightly/tags/`workflow_dispatch`): run `bm00f` 50k/100k DOF RSS, 3-grid GCI suites (`BM-01`, `BM-06`), `BM-01b` $p_{\text{obs}}$, `BM-05b`, `BM-06`–`BM-06b`, then invoke `cargo run -p fracture_engine --release --locked --example vv_report` and upload `artifacts/vv_report.json` and `artifacts/vv_report.md`.
@@ -436,10 +440,10 @@ All changes execute strictly inside `Fracture-Mechanics-in-Rust` (`./`) in five 
 *   **Static Analysis & Linting:**
     *   `cargo clippy --workspace --all-targets --locked -- -D warnings` — zero warnings; zero violations of `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]`.
 *   **Phase 0 Non-Regression Gate:**
-    *   `cargo test --locked --test layer1a_reuse_gate --message-format=short` — all tests pass with zero modifications to `fieldcraft-WARP3D@326ec9a6`.
+    *   `cargo test --locked --test layer1a_reuse_gate --release --message-format=short` — all tests pass with zero modifications to `fieldcraft-WARP3D@326ec9a6`.
 *   **Tier 1 Unit & Code-Verification Suite (`< 30 s`):**
     *   `cargo test -p fracture_engine --lib --locked --message-format=short`
-    *   `cargo test -p fracture_engine --test bm01a_code_verif --test bm01c_q_symmetry --test determinism_and_guards --locked --message-format=short`
+    *   `cargo test -p fracture_engine --test stage0_scaffolding --test bm01a_code_verif --test bm01c_q_symmetry --release --locked --message-format=short`
 *   **Tier 2 Reference & WARP3D Parity Suite (release profile):**
     *   `cargo test -p fracture_engine --release --locked --test bm01b_closed_loop --test bm01_surface_crack --test bm02_mixed_mode --test bm03_tstress_face --test bm04_thermal --test bm05_residual --message-format=short`
 *   **Tier 3 Heavy EPFM, 3-Grid GCI & Provenance Suite (`--ignored`, release profile):**

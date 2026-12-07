@@ -258,3 +258,45 @@ Do not scaffold `crates/ffs_part9` (Phase 4) until every item below is verified:
 - [x] Mechanical-only interaction-integral guard and crack-face traction/thermal exclusion guard verified by negative unit/integration tests.
 - [x] All static meshes (`test/fixtures/meshes/`) and WARP3D golden JSONs (`test/fixtures/warp3d_golden/`) recorded with SHA-256 digests in `artifacts/vv_report.json`.
 - [x] Public `FractureStepResult` API cleanly exports pointwise $(J_e, J_{\text{ep}}, K_I, K_{II}, K_{III}, T_{11}, T_{33})$ and ring-spread diagnostics required by `crates/ffs_part9` (Method A/B/C, §9G.5, Annex 9H).
+
+## 8. As-Built Phase 1B Verification Summary
+
+Phase 1B exited at `5f03e3e` against pinned Layer 1A `fieldcraft-WARP3D` `326ec9a6` with zero edits to Layer 1A and zero `DOC-06` tolerance relaxations.
+
+### 8.1 Qualification Metrics & Fixture Inventory (`vv_report.rs`)
+
+Verified via `cargo run -p fracture_engine --release --locked --example vv_report`:
+
+| Benchmark / Audit | Metric | Measured | Limit | Status |
+| :--- | :--- | :--- | :--- | :---: |
+| **BM-01** | 3-grid `GCI_fine` at $\phi = 15^\circ$ ($a/t=0.5, a/c=0.5$) | `0.0377% (p = 1.938)` | `<= 0.3000%` | **PASS** |
+| **BM-01** | 3-grid `GCI_fine` at $\phi = 90^\circ$ ($a/t=0.5, a/c=0.5$) | `0.0470% (p = 3.155)` | `<= 0.3000%` | **PASS** |
+| **BM-06** | 3-grid C(T) `GCI_fine` ($a/W=0.50, n=10, L_r=1.0$) | `0.0196% (p = 2.480)` | `<= 0.3000%` | **PASS** |
+| **BM-01b** | Penny 3-mesh $p_{\text{obs}}$ (`k1->k2` / `k2->k3`) | `4.325` / `2.674` | `>= 1.70` | **PASS** |
+| **Determinism** | `DOC-01` §6.4 reduction audit | `0`-ULP `f64::to_bits`; zero `HashMap`/`HashSet` in `src/` | — | **PASS** |
+
+*   **Checked-in Mesh Fixtures (`test/fixtures/meshes/manifest.json`):** `37` `.json.gz` meshes totaling `14,017,381 B` (`<= 25 MiB` cap), 100% SHA-256 verified.
+*   **Checked-in WARP3D Golden Fixtures (`test/fixtures/warp3d_golden/manifest.json`):** `43` golden JSONs totaling `179,806 B`, 100% SHA-256 verified.
+
+### 8.2 As-Built Three-Tier CI Commands
+
+*   **Tier 1 (`.github/workflows/ci-tier1.yml`, `< 30 s`):**
+    *   `cargo clippy --workspace --all-targets --locked -- -D warnings`
+    *   `cargo test --locked --test layer1a_reuse_gate --release --message-format=short`
+    *   `cargo test -p fracture_engine --lib --locked --message-format=short`
+    *   `cargo test -p fracture_engine --test stage0_scaffolding --test bm01a_code_verif --test bm01c_q_symmetry --release --locked --message-format=short`
+*   **Tier 2 (`.github/workflows/ci-tier2-pr.yml`):**
+    *   `cargo test -p fracture_engine --release --locked --test bm01b_closed_loop --test bm01c_q_symmetry --test bm01_surface_crack --test bm02_mixed_mode --test bm03_tstress_face --test bm04_thermal --test bm05_residual --test bm06_epfm --message-format=short`
+*   **Tier 3 (`.github/workflows/ci-tier3-nightly.yml`):**
+    *   `cargo test --locked --test layer1a_reuse_gate bm00f --release --message-format=short -- --ignored --nocapture`
+    *   `cargo test -p fracture_engine --release --locked --test bm01_surface_crack --test bm01b_closed_loop --test bm05_residual --test bm06_epfm --message-format=short -- --ignored --nocapture`
+    *   `cargo run -p fracture_engine --release --locked --example vv_report`
+
+### 8.3 `DOC-06 §4.4` Category 3/4 Dispositions
+
+*   **`BM-03`:** Lewis & Wang (2008) S8R shell tables cross-checked under `PlaneStress` (`< 1.5%`); 3D solid `PlaneStrain` gated vs. WARP3D 18.5.0 (`< 0.5%`) and superposition (`< 0.5%`).
+*   **`BM-04`:** Exact Wu & Carlsson (1991) Table 7.1 thermal targets `Y_th = +0.1326, +0.0950, +0.0665` for `a/W in {0.1, 0.2, 0.3}`.
+*   **`BM-05`:** Exact Wu & Carlsson (1991) Table 7.1 residual targets `Y_P2 = 0.7955, 0.5700, 0.3992` and `Y_cos = 1.0856, 0.9517, 0.7300`.
+*   **`BM-06`:** Exact EPRI NP-1931 grid points `a/W = 0.625, 0.125`; `Flow::Table` matches WARP3D `mises` (`< 0.65%` C(T), `< 1.5%` SE(B)); `mm02.f` deformation plasticity deferred to Phase 5.
+*   **`BM-06a`:** True SSY `R = 300,000*b_0`, 40 steps to `K_I/(sigma_0*sqrt(b_0)) = 80` (`delta_t/b_0 ~ 4.9x`) to stay below WARP3D updated-Lagrangian tip inversion at Step 26/40.
+*   **`BM-06b`:** `a/c = 0.4` elastic `K_I` matches API 579-1 (2021) Table 9B.12 (`< 2.5%`) and WARP3D (`< 0.5%`); `API 579-A (2025)` Table 6 logged as cross-check; `mm02.f` & `a/c = 1/3` deferred to Phase 5.

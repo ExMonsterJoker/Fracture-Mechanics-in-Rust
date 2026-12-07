@@ -2,8 +2,13 @@ name: Tier 1 — Commit-Level Verification
 
 on:
   push:
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: tier1-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tier1:
@@ -18,8 +23,8 @@ jobs:
       - name: Clippy (--workspace --all-targets -D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Layer 1A Reuse Gate (BM-00a..BM-00i)
-        run: cargo test --locked --test layer1a_reuse_gate --message-format=short
+        run: cargo test --locked --test layer1a_reuse_gate --release --message-format=short
       - name: fracture_engine unit tests
         run: cargo test -p fracture_engine --lib --locked --message-format=short
       - name: fracture_engine Tier 1 gates (stage0, BM-01a, BM-01c)
-        run: cargo test -p fracture_engine --test stage0_scaffolding --test bm01a_code_verif --test bm01c_q_symmetry --locked --message-format=short
+        run: cargo test -p fracture_engine --test stage0_scaffolding --test bm01a_code_verif --test bm01c_q_symmetry --release --locked --message-format=short
