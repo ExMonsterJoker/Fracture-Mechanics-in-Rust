@@ -246,6 +246,18 @@
       "path": "bm06a_blunt_notch_ssy_hex8.json",
       "sha256": "fc95eeb9404882614117b042d0c5457d0188601bbec261e1ed3caba77220db80",
       "bytes": 1621
+    },
+    {
+      "name": "bm06b_pipe_rt10_at05_ac04_n10",
+      "path": "bm06b_pipe_rt10_at05_ac04_n10.json",
+      "sha256": "5d33edb5b56cc89f31c7adfa64765a411836a31af27d6d7b3b37c8bd9feb3303",
+      "bytes": 21630
+    },
+    {
+      "name": "bm06b_pipe_rt10_at05_ac04_n5",
+      "path": "bm06b_pipe_rt10_at05_ac04_n5.json",
+      "sha256": "145eb2cc79f5dfd73d2c050e7ce14156b7c6114aa588169b10f2daf8cc7b5e1b",
+      "bytes": 21769
     }
   ]
 }

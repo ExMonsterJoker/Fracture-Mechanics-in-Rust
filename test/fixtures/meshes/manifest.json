@@ -217,6 +217,12 @@
       "path": "bm06a_blunt_notch_ssy.json.gz",
       "sha256": "ba92d5ad57415abc5cb02f7a54c2483eccdaded9ff993465a4702892b4894e4f",
       "bytes": 86441
+    },
+    {
+      "name": "bm06b_pipe_rt10_at05_ac04",
+      "path": "bm06b_pipe_rt10_at05_ac04.json.gz",
+      "sha256": "d9bb96a449006dfb416739ebf85550ca97c5525ca739fa98e1592c184891c408",
+      "bytes": 227519
     }
   ]
 }

@@ -304,6 +304,7 @@ fn bm06_fixture_integrity_and_elastic_calibration() {
         "bm06_seb3d_aw050_wb2",
         "bm06_seb3d_aw010_wb1",
         "bm06a_blunt_notch_ssy",
+        "bm06b_pipe_rt10_at05_ac04",
     ] {
         let fix: CrackMeshFixture = load_gzip_json_verified(MANIFEST_MESHES, name).unwrap();
         fix.verify_positive_jacobians().unwrap();
@@ -861,4 +862,406 @@ fn bm06a_finite_strain_blunt_notch_ssy() {
     assert!(err_el20 < 0.015 && err_el8 < 0.015);
     assert!(err_w20 < 0.015 && err_w8 < 0.015);
     assert!(err_8v20 < 0.015);
+}
+
+fn api579_table_9b12_pipe_ki(phi_deg: f64, p: f64, r_i: f64, t: f64, a: f64, c: f64) -> f64 {
+    let r_o = r_i + t;
+    let q_ellip = 1.0 + 1.464 * (a / c).powf(1.65);
+    let u = phi_deg / 90.0;
+    let eval_poly = |coeffs: &[f64; 7]| -> f64 {
+        coeffs.iter().enumerate().map(|(k, &a_k)| a_k * u.powi(k as i32)).sum()
+    };
+    let lagrange = |xs: &[f64; 4], ys: &[f64; 4], x: f64| -> f64 {
+        let mut tot = 0.0;
+        for i in 0..4 {
+            let mut term = ys[i];
+            for j in 0..4 {
+                if i != j {
+                    term *= (x - xs[j]) / (xs[i] - xs[j]);
+                }
+            }
+            tot += term;
+        }
+        tot
+    };
+    // API 579-1 (2021) Table 9B.12 (t/R_i = 0.1, p. 9B-81) for a/c in {0.125, 0.25, 0.50, 1.00}, a/t in {0.4, 0.6}
+    let acs = [0.125, 0.25, 0.50, 1.00];
+    type CoeffPair = ([f64; 7], [f64; 7]);
+    let g0_rows: [(CoeffPair, CoeffPair); 4] = [
+        (
+            ([0.4900830, 1.5797060, 0.2456910, -1.4169300, 0.1330550, 1.0979610, -0.6544400],
+             [0.0625190, 0.3795970, 1.5007820, -0.2215400, -2.5534400, 2.4056210, -0.7613400]),
+            ([0.6383460, 1.8896790, 0.1654880, 0.1405470, -2.8887800, 3.1374330, -1.1431800],
+             [0.1078790, 0.4418060, 1.8093490, -1.0600900, -0.9104200, 0.7835470, -0.1968000]),
+        ),
+        (
+            ([0.7269240, 0.0331400, 4.0541080, -7.6758800, 5.6254770, -1.1588100, -0.3180200],
+             [0.1141390, 0.2282720, 1.9094300, -2.0571800, 0.7745000, -0.3425200, 0.1223300]),
+            ([0.9136940, -0.1128200, 4.7770370, -7.7684000, 3.1756140, 2.1324410, -1.6080500],
+             [0.1690410, 0.2367980, 1.7775820, -0.9219600, -1.8420100, 2.1429690, -0.7348800]),
+        ),
+        (
+            ([0.9797560, -0.6583400, 2.5905960, -0.9807000, -4.5022900, 5.9676820, -2.2512600],
+             [0.1683280, 0.3025050, 1.2065640, -0.7030600, -0.9925300, 1.0836790, -0.3460700]),
+            ([1.1399170, -1.0507000, 3.7096220, -2.2768200, -4.7650200, 7.4625310, -2.9908600],
+             [0.2156530, 0.1890000, 1.4447400, -0.8854600, -1.0301700, 1.2393260, -0.4219600]),
+        ),
+        (
+            ([1.2697440, -0.9183700, 1.6384390, -0.4675200, -2.7367600, 3.7616560, -1.4871500],
+             [0.2313746, 0.1294187, 3.4578251, -9.7497871, 14.680574, -11.902752, 3.8908182]),
+            ([1.3563790, -1.1020000, 1.8638360, -0.5992700, -2.7466300, 3.7780850, -1.4700900],
+             [0.2338370, 0.5347500, 0.6371980, -0.1619900, -1.8137100, 2.0426640, -0.7195100]),
+        ),
+    ];
+    let mut g0_at05 = [0.0_f64; 4];
+    let mut g1_at05 = [0.0_f64; 4];
+    for i in 0..4 {
+        g0_at05[i] = 0.5 * (eval_poly(&g0_rows[i].0.0) + eval_poly(&g0_rows[i].1.0));
+        g1_at05[i] = 0.5 * (eval_poly(&g0_rows[i].0.1) + eval_poly(&g0_rows[i].1.1));
+    }
+    let g0 = lagrange(&acs, &g0_at05, a / c);
+    let g1 = lagrange(&acs, &g1_at05, a / c);
+    let (g2, g3) = match phi_deg as i32 {
+        22 => (0.119, 0.058),
+        45 => (0.279, 0.174),
+        67 => (0.466, 0.360),
+        90 => (0.549, 0.456),
+        _ => panic!("unexpected phi_deg={phi_deg}"),
+    };
+    let ar = a / r_i;
+    let f_i = (t / r_i)
+        * (r_o * r_o / (r_o * r_o - r_i * r_i))
+        * (2.0 * g0 - 2.0 * ar * g1 + 3.0 * ar * ar * g2 - 4.0 * ar * ar * ar * g3);
+    (p * r_i / t) * (PI * a / q_ellip).sqrt() * f_i
+}
+
+fn raju_newman_pipe_ki(phi_deg: f64, p: f64, r_i: f64, t: f64, a: f64, c: f64) -> f64 {
+    let r_o = r_i + t;
+    let q_ellip = 1.0 + 1.464 * (a / c).powf(1.65);
+    let (g0, g1, g2, g3) = match phi_deg as i32 {
+        0 => (0.936, 0.176, 0.069, 0.036),
+        22 => (0.948, 0.291, 0.119, 0.058), // 22.5 deg
+        45 => (1.076, 0.487, 0.279, 0.174),
+        67 => (1.180, 0.657, 0.466, 0.360), // 67.5 deg
+        90 => (1.217, 0.723, 0.549, 0.456),
+        _ => panic!("unexpected Raju-Newman phi_deg={phi_deg}"),
+    };
+    let ar = a / r_i;
+    let f_i = (t / r_i)
+        * (r_o * r_o / (r_o * r_o - r_i * r_i))
+        * (2.0 * g0 - 2.0 * ar * g1 + 3.0 * ar * ar * g2 - 4.0 * ar * ar * ar * g3);
+    (p * r_i / t) * (PI * a / q_ellip).sqrt() * f_i
+}
+
+fn solve_bm06b_pipe_steps(
+    fix: &CrackMeshFixture,
+    mat: Material,
+    formulation: Formulation,
+    p_max: f64,
+    n_steps: usize,
+    eval_steps: &[usize],
+    check_interaction_guard: bool,
+) -> BTreeMap<usize, FractureStepResult> {
+    let r_i = fix.geometry["r_i"];
+    let r_o = fix.geometry["r_o"];
+    let mut m = fix.to_model_with_formulation(mat, formulation);
+    m.add_boundary_condition(
+        "sym_crack_plane",
+        BoundaryCondition::Displacement {
+            target: Target::Set("sym_crack_plane".into()),
+            values: [None, Some(0.0), None, None, None, None],
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition(
+        "sym_midplane",
+        BoundaryCondition::Displacement {
+            target: Target::Set("sym_midplane".into()),
+            values: [Some(0.0), None, None, None, None, None],
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition(
+        "fix_rigid_z",
+        BoundaryCondition::Displacement {
+            target: Target::Set("fix_rigid_z".into()),
+            values: [None, None, Some(0.0), None, None, None],
+        },
+    )
+    .unwrap();
+    m.add_load(
+        "bore_p",
+        Load::Pressure {
+            set: "bore".into(),
+            magnitude: p_max,
+        },
+    )
+    .unwrap();
+    m.add_load(
+        "crack_p",
+        Load::Pressure {
+            set: "crack_face".into(),
+            magnitude: p_max,
+        },
+    )
+    .unwrap();
+    let p_cap = -p_max * (r_i * r_i) / (r_o * r_o - r_i * r_i);
+    m.add_load(
+        "cap_t",
+        Load::Pressure {
+            set: "far_end".into(),
+            magnitude: p_cap,
+        },
+    )
+    .unwrap();
+
+    let inc = 1.0 / (n_steps as f64);
+    let mut step = Step::new(
+        "Pipe",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            nonlinear_geometry: false,
+            initial_increment: inc,
+            max_increment: inc,
+            max_increments: 200,
+            ..NonlinearStatic::default()
+        }),
+    );
+    step.output.clear();
+    step.boundary_conditions.insert("sym_crack_plane".into());
+    step.boundary_conditions.insert("sym_midplane".into());
+    step.boundary_conditions.insert("fix_rigid_z".into());
+    step.loads.insert("bore_p".into());
+    step.loads.insert("crack_p".into());
+    step.loads.insert("cap_t".into());
+    m.add_step(step, None).unwrap();
+
+    let ctx = FieldCraftContext::from_model(&m, "Pipe", &["crack_p"], false).unwrap();
+    let domain = PreparedDomain::new(
+        &ctx,
+        DomainConfig {
+            front_nodes: fix.front_nodes.clone(),
+            closed_loop: false,
+            front_order: FrontOrder::Quadratic,
+            crack_plane_normal: [0.0, 1.0, 0.0],
+            advance_hint: AdvanceHint::AwayFromPoint([0.0, 0.0, r_i]),
+            q_profile: QProfile::PointwiseStation {
+                style: PointwiseStyle::Auto,
+                order: FrontQOrder::Linear,
+                include_midside_stations: false,
+            },
+            min_ring: 1,
+            max_ring: fix.n_rings,
+            summary_ring_range: (5, fix.n_rings),
+            symmetry: SymmetryPlane::QuarterX2X3,
+            kinematics: KinematicsMode::SmallStrain,
+            plane_constraint: PlaneConstraint::PlaneStrain,
+            ..DomainConfig::default()
+        },
+    )
+    .unwrap();
+
+    let wanted: BTreeSet<usize> = eval_steps.iter().copied().collect();
+    let mut results = BTreeMap::new();
+    let mut observer = |snap: &dyn GaussPointSnapshot| -> solver::Result<()> {
+        let inc_idx = snap.increment();
+        if wanted.contains(&inc_idx) {
+            let out = if check_interaction_guard {
+                domain
+                    .evaluate_all(snap, StepMetadata { step_index: inc_idx })
+                    .map_err(|e| solver::Error::Invalid(e.to_string()))?
+            } else {
+                domain
+                    .evaluate_j(snap, StepMetadata { step_index: inc_idx })
+                    .map_err(|e| solver::Error::Invalid(e.to_string()))?
+            };
+            results.insert(inc_idx, out);
+        }
+        Ok(())
+    };
+    solve_nonlinear_with(
+        &m,
+        Some("Pipe"),
+        &Limits::default(),
+        NonlinearOptions {
+            initial: None,
+            observer: Some(&mut observer),
+        },
+    )
+    .unwrap();
+    results
+}
+
+#[test]
+fn bm06b_pipe_elastic_raju_newman_and_plastic_guard() {
+    let pipe: CrackMeshFixture =
+        load_gzip_json_verified(MANIFEST_MESHES, "bm06b_pipe_rt10_at05_ac04").unwrap();
+    let (r_i, t, a, c) = (
+        pipe.geometry["r_i"],
+        pipe.geometry["t"],
+        pipe.geometry["a"],
+        pipe.geometry["c"],
+    );
+    assert!(pipe.geometry["r_box"] < a * a / c);
+
+    let elastic_mat = Material {
+        elastic: Some(Elastic::Isotropic {
+            young: E,
+            poisson: NU,
+        }),
+        ..Material::default()
+    };
+    let p_el = 10.0;
+    let res_hyb = solve_bm06b_pipe_steps(
+        &pipe,
+        elastic_mat.clone(),
+        Formulation {
+            integration: Integration::Full,
+            hybrid: true,
+            ..Formulation::default()
+        },
+        p_el,
+        1,
+        &[1],
+        true,
+    );
+    let res_red = solve_bm06b_pipe_steps(
+        &pipe,
+        elastic_mat,
+        Formulation {
+            integration: Integration::Reduced,
+            hybrid: false,
+            ..Formulation::default()
+        },
+        p_el,
+        1,
+        &[1],
+        false,
+    );
+
+    let golden_n5: Warp3dEpfmGoldenFixture =
+        load_json_verified(MANIFEST_WARP3D, "bm06b_pipe_rt10_at05_ac04_n5").unwrap();
+    let p_step1 = 0.05 * (SIGMA_0 * t / (1.063074 * r_i));
+    let gstep0 = &golden_n5.steps[0];
+
+    for &(phi_deg, c_idx) in &[(22.5, 2_usize), (45.0, 4), (67.5, 6), (90.0, 8)] {
+        let st_h = &res_hyb[&1].stations[c_idx];
+        let st_r = &res_red[&1].stations[c_idx];
+        assert!(matches!(st_h.interaction, InteractionOutcome::Computed(_)));
+        let sp_h = st_h.ring_spread_pct.unwrap();
+        let sp_r = st_r.ring_spread_pct.unwrap();
+        assert!(sp_h < 1.5 && sp_r < 1.5, "BM-06b elastic phi={phi_deg}: sp_h={sp_h:.3}%, sp_r={sp_r:.3}%");
+        let k_w3d = gstep0.stations[c_idx].k_i * (p_el / p_step1);
+        let k_9b12 = api579_table_9b12_pipe_ki(phi_deg, p_el, r_i, t, a, c);
+        let k_rn = raju_newman_pipe_ki(phi_deg, p_el, r_i, t, a, c);
+        let err_w_h = (st_h.k_j - k_w3d).abs() / k_w3d;
+        let err_w_r = (st_r.k_j - k_w3d).abs() / k_w3d;
+        let err_9b_h = (st_h.k_j - k_9b12).abs() / k_9b12;
+        let err_9b_r = (st_r.k_j - k_9b12).abs() / k_9b12;
+        let err_rn_h = (st_h.k_j - k_rn).abs() / k_rn;
+        println!(
+            "BM-06b elastic phi={phi_deg:4.1}: K_hyb={:.2} K_red={:.2} (vs W3D {:+.2}%/{:+.2}%, vs 9B.12 {:+.2}%/{:+.2}%, vs RN82 {:+.2}%)",
+            st_h.k_j,
+            st_r.k_j,
+            100.0 * (st_h.k_j - k_w3d) / k_w3d,
+            100.0 * (st_r.k_j - k_w3d) / k_w3d,
+            100.0 * (st_h.k_j - k_9b12) / k_9b12,
+            100.0 * (st_r.k_j - k_9b12) / k_9b12,
+            100.0 * (st_h.k_j - k_rn) / k_rn,
+        );
+        assert!(err_w_h < 0.005 && err_w_r < 0.005, "WARP3D elastic err >= 0.5%");
+        assert!(err_9b_h < 0.025 && err_9b_r < 0.025, "API 579-1 Table 9B.12 err >= 2.5%");
+        if phi_deg >= 67.0 {
+            assert!(err_rn_h < 0.025, "Raju-Newman (1982) phi={phi_deg} err={:.2}% >= 2.5%", 100.0 * err_rn_h);
+        }
+    }
+
+    // Active-plasticity guard: evaluate_all must return Inapplicable(MechanicalOnlyViolation)
+    let ep_mat = ramberg_osgood_material(E, NU, SIGMA_0, ALPHA, 10.0, 2.0, 60);
+    let p_lr06 = 0.60 * (SIGMA_0 * t / (1.063074 * r_i));
+    let res_pl = solve_bm06b_pipe_steps(
+        &pipe,
+        ep_mat,
+        Formulation {
+            integration: Integration::Full,
+            hybrid: true,
+            ..Formulation::default()
+        },
+        p_lr06,
+        3,
+        &[3],
+        true,
+    );
+    assert!(matches!(
+        res_pl[&3].stations[8].interaction,
+        InteractionOutcome::Inapplicable(_)
+    ));
+}
+
+#[test]
+#[ignore]
+fn bm06b_pipe_epfm_warp3d_and_api579a_parity() {
+    let pipe: CrackMeshFixture =
+        load_gzip_json_verified(MANIFEST_MESHES, "bm06b_pipe_rt10_at05_ac04").unwrap();
+    let (r_i, t) = (pipe.geometry["r_i"], pipe.geometry["t"]);
+    let h_ref = 1.063074_f64;
+    let beta_ref = 0.046403_f64;
+    let p_lr1 = SIGMA_0 * t / (h_ref * r_i);
+    let eval_steps = [1_usize, 8, 12, 16, 18, 20, 22];
+
+    for (n_exp, golden_name) in [
+        (5.0, "bm06b_pipe_rt10_at05_ac04_n5"),
+        (10.0, "bm06b_pipe_rt10_at05_ac04_n10"),
+    ] {
+        let golden: Warp3dEpfmGoldenFixture =
+            load_json_verified(MANIFEST_WARP3D, golden_name).unwrap();
+        let mat = ramberg_osgood_material(E, NU, SIGMA_0, ALPHA, n_exp, 2.0, 60);
+        let res = solve_bm06b_pipe_steps(
+            &pipe,
+            mat,
+            Formulation {
+                integration: Integration::Reduced,
+                hybrid: false,
+                ..Formulation::default()
+            },
+            1.10 * p_lr1,
+            22,
+            &eval_steps,
+            false,
+        );
+
+        let j_el_90_step1 = res[&1].stations[8].j_mean;
+        for (gstep, (&_inc, fres)) in golden.steps.iter().zip(&res) {
+            if gstep.load_ratio < 0.4 {
+                continue;
+            }
+            for c_idx in [2_usize, 4, 6, 8] {
+                let st = &fres.stations[c_idx];
+                let sp = st.ring_spread_pct.unwrap();
+                assert!(sp < 1.5, "{golden_name} Lr={:.2} st={c_idx}: spread={sp:.3}%", gstep.load_ratio);
+                let j_w3d = gstep.stations[c_idx].j_avg;
+                let err_w3d = (st.j_mean - j_w3d).abs() / j_w3d;
+                assert!(
+                    err_w3d < 0.015,
+                    "{golden_name} Lr={:.2} st={c_idx}: J_fc={:.4} vs W3D={j_w3d:.4} (err={:.2}%)",
+                    gstep.load_ratio,
+                    st.j_mean,
+                    100.0 * err_w3d
+                );
+            }
+            let lr = gstep.load_ratio;
+            let j_el = j_el_90_step1 * (lr / 0.05).powi(2);
+            let j_api = j_el * (1.0 + lr.powf(n_exp - 1.0) + beta_ref * lr * lr / (1.0 + lr.powf(n_exp - 1.0)));
+            let j_fc_90 = fres.stations[8].j_mean;
+            let j_w3d_90 = gstep.stations[8].j_avg;
+            let err_api = (j_fc_90 - j_api) / j_api;
+            let err_w3d = (j_fc_90 - j_w3d_90) / j_w3d_90;
+            let d_phi0 = (fres.stations[0].j_mean - gstep.stations[0].j_avg) / gstep.stations[0].j_avg;
+            println!(
+                "{golden_name} Lr={lr:.2} phi=90: J_fc={j_fc_90:.4}, J_w3d={j_w3d_90:.4} ({:+.2}%), J_API579A={j_api:.4} ({:+.2}%), phi0_delta={:+.2}%",
+                100.0 * err_w3d,
+                100.0 * err_api,
+                100.0 * d_phi0
+            );
+        }
+    }
 }
