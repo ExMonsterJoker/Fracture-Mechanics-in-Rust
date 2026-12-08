@@ -1,6 +1,6 @@
 # Fracture-Mechanics-in-Rust
 
-Pure-Rust 3D nonlinear fracture mechanics post-processing engine (`crates/fracture_engine`) and upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
+A **pure-Rust port of [WARP3D](http://www.warp3d.net)'s 3D nonlinear fracture mechanics engine** (`crates/fracture_engine`) — bringing WARP3D's domain $J$-integral and mixed-mode interaction integral (`di*`) capabilities to memory-safe, zero-FFI Rust on top of `fieldcraft-WARP3D`, with an upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
 
 [![Tier 1](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust/actions/workflows/ci-tier1.yml/badge.svg)](.github/workflows/ci-tier1.yml)
 [![Tier 2](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust/actions/workflows/ci-tier2-pr.yml/badge.svg)](.github/workflows/ci-tier2-pr.yml)
@@ -18,13 +18,14 @@ Pure-Rust 3D nonlinear fracture mechanics post-processing engine (`crates/fractu
 
 ## Background & Motivation
 
-Performing **API 579-1 / ASME FFS-1 Part 9 Level 3** Fitness-For-Service assessments requires coupling 3D nonlinear elastic-plastic finite element analysis (FEA) with pointwise crack-front domain $J$-integrals, mixed-mode interaction integrals ($K_I, K_{II}, K_{III}, T_{11}, T_{33}$), and standard-compliant Failure Assessment Diagram (FAD) post-processing.
+**[WARP3D](http://www.warp3d.net)** (developed at the University of Illinois at Urbana-Champaign) is the gold-standard open-source research code for 3D nonlinear fracture mechanics — providing pointwise crack-front domain $J$-integrals, mixed-mode interaction integrals ($K_I, K_{II}, K_{III}, T_{11}, T_{33}$), crack-face tractions, thermal/residual stress $J$-integrals, and small/finite-strain elastic-plastic fracture analysis.
 
-Two conventional approaches fall short for a modern, auditable Rust codebase:
-- **Wrapping legacy Fortran via FFI:** Calling WARP3D over C/Fortran FFI retains imperative mutable global solver state (`mod_jintegral.f`), complicates cross-platform builds, and still requires external scripts for Part 9 FAD construction.
-- **Rewriting 3D nonlinear FEA from scratch:** Re-implementing solid elements, volumetric anti-locking, J2 plasticity, and sparse direct solvers duplicates roughly 70–80% of existing pure-Rust infrastructure.
+This project **ports WARP3D's 3D fracture mechanics engine into pure Rust** — enabling auditable, cross-platform, zero-FFI fracture mechanics and **API 579-1 / ASME FFS-1 Part 9 Level 3** Fitness-For-Service (FFS) assessments without wrapping legacy Fortran:
 
-**Core thesis:** Reuse [fieldcraft-WARP3D](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) as **Layer 1A** with strictly **3 surgical patches**, port only WARP3D's **11 `di*` domain & interaction integral modules** into a stateless, memory-safe, `0-ULP` deterministic Rust post-processor (`crates/fracture_engine`), and build API 579-1 Part 9 Level 3 (`crates/ffs_part9`) natively on top.
+- **Why not wrap WARP3D Fortran via FFI?** Calling WARP3D over C/Fortran FFI retains imperative mutable global solver state (`mod_jintegral.f`), complicates cross-platform builds, and still requires external scripts for Part 9 FAD construction.
+- **Why not rewrite all of WARP3D's 3D FEA from scratch?** Re-implementing solid elements, volumetric anti-locking, $J_2$ plasticity, and sparse direct solvers duplicates roughly 70–80% of existing pure-Rust FEA infrastructure.
+
+**Porting architecture:** Reuse [fieldcraft-WARP3D](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) as **Layer 1A** with strictly **3 surgical patches**, directly port WARP3D's **11 `di*` domain & interaction integral Fortran modules** (`didriv.f`–`dicmj.f`) into a stateless, memory-safe, `0-ULP` deterministic Rust post-processor (`crates/fracture_engine`), and build API 579-1 Part 9 Level 3 (`crates/ffs_part9`) natively on top.
 
 ---
 
@@ -47,7 +48,7 @@ flowchart LR
   1. Reference-volume mechanical stress-work density $W_{\text{mech},0} = W_{e,0} + W_{p,0}$ per unit reference volume $dV_0$.
   2. Nonlinear Step-0 self-equilibrating `initial_stress` ($\sigma^0$) and incompatible eigenstrain ($\varepsilon^0$).
   3. Lazy, read-only `GaussPointSnapshot` trait and `StepObserver` post-processing boundary.
-- **Layer 1B — Stateless 3D Fracture Engine (`crates/fracture_engine`):**
+- **Layer 1B — Stateless 3D Fracture Engine (`crates/fracture_engine`, WARP3D `di*` Rust Port):**
   Consumes immutable `GaussPointSnapshot` data per converged load step without mutating solver state. Enforces `#![forbid(unsafe_code)]`, panic-free Clippy denials (`unwrap_used`, `expect_used`, `panic`, `unimplemented`, `todo`, `unreachable`), and zero `HashMap`/`HashSet` usage (using `BTreeMap`/`BTreeSet` and fixed-order `f64` accumulation for `0-ULP` bit-identical determinism).
 - **Layer 2 — API 579-1 Part 9 Level 3 Engine (`crates/ffs_part9`, Planned — Phases 4–5):**
   Will consume `FractureStepResult` (`schema_version = 1`) and load-step histories to evaluate Method A/B/C FADs, Annex 9G §9G.5 Direct Driving Force, Annex 9H $T$-stress constraint adjustments ($\Delta T_0$), structured `serde_json` audit logs, and staged Phase 5 extensions (Method D $J$-$R$ ductile tearing and non-Annex-9H $J$-$Q$).
@@ -245,17 +246,9 @@ Fracture-Mechanics-in-Rust/
 - **Standards & Literature:** Grateful acknowledgment to the authors and committees behind ASME V&V 10-2019, API 579-1 / ASME FFS-1, EPRI NP-1931, NUREG/CR-6317, NAFEMS, and the foundational fracture mechanics literature (Shih, Moran, Nakamura, Parks, Raju, Newman, Walters, Paulino, Gosz, Wang, Lei, O'Dowd, Webster, Kumar, German, Wu, Carlsson, Dodds, Healy).
 
 <details>
-<summary>Citation (BibTeX)</summary>
+<summary>WARP3D Citation (BibTeX)</summary>
 
 ```bibtex
-@software{fracture_mechanics_in_rust_2026,
-  author       = {ExMonsterJoker},
-  title        = {Fracture-Mechanics-in-Rust: Pure-Rust 3D Nonlinear Fracture Mechanics Engine},
-  year         = {2026},
-  url          = {https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust},
-  license      = {MIT}
-}
-
 @software{warp3d_uiuc,
   author       = {Dodds, Jr., Robert H. and {WARP3D Research Group}},
   title        = {WARP3D: 3-D Dynamic Nonlinear Fracture Analysis of Solids},
