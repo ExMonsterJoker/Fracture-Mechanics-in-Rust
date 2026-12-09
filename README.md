@@ -1,10 +1,10 @@
-# Fracture-Mechanics-in-Rust
+# WARP3D-RUST
 
-A **pure-Rust port of [WARP3D](http://www.warp3d.net)'s 3D nonlinear fracture mechanics engine** (`crates/fracture_engine`) — bringing WARP3D's domain $J$-integral and mixed-mode interaction integral (`di*`) capabilities to memory-safe, zero-FFI Rust on top of `fieldcraft-WARP3D`, with an upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
+This is a Rust port of [WARP3D](http://www.warp3d.net) for [FieldCraft](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) (`fieldcraft-WARP3D`) — bringing WARP3D's 3D nonlinear fracture mechanics engine (`crates/fracture_engine`, domain $J$-integral and mixed-mode interaction integral `di*` capabilities) to memory-safe, zero-FFI Rust, with an upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
 
-[![Tier 1](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust/actions/workflows/ci-tier1.yml/badge.svg)](.github/workflows/ci-tier1.yml)
-[![Tier 2](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust/actions/workflows/ci-tier2-pr.yml/badge.svg)](.github/workflows/ci-tier2-pr.yml)
-[![Tier 3](https://github.com/ExMonsterJoker/Fracture-Mechanics-in-Rust/actions/workflows/ci-tier3-nightly.yml/badge.svg)](.github/workflows/ci-tier3-nightly.yml)
+[![Tier 1](https://github.com/ExMonsterJoker/WARP3D-RUST/actions/workflows/ci-tier1.yml/badge.svg)](.github/workflows/ci-tier1.yml)
+[![Tier 2](https://github.com/ExMonsterJoker/WARP3D-RUST/actions/workflows/ci-tier2-pr.yml/badge.svg)](.github/workflows/ci-tier2-pr.yml)
+[![Tier 3](https://github.com/ExMonsterJoker/WARP3D-RUST/actions/workflows/ci-tier3-nightly.yml/badge.svg)](.github/workflows/ci-tier3-nightly.yml)
 ![Rust 2024 | MSRV 1.95](https://img.shields.io/badge/rust-edition%202024%20%7C%20MSRV%201.95-orange)
 ![forbid(unsafe_code)](https://img.shields.io/badge/unsafe-forbidden-brightgreen)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -206,7 +206,7 @@ cargo run -p fracture_engine --release --locked --example vv_report
 ## Repository Layout & Documentation
 
 ```text
-Fracture-Mechanics-in-Rust/
+WARP3D-RUST/
 ├── Cargo.toml                         # Workspace manifest & Layer 1A pinned rev
 ├── crates/fracture_engine/            # Layer 1B: stateless 3D domain J & interaction integrals
 │   ├── EGM.md                         # Crate contracts & architecture blueprint
