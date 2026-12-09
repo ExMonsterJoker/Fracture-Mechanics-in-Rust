@@ -1,6 +1,6 @@
 # WARP3D-RUST
 
-This is a Rust port of [WARP3D](http://www.warp3d.net) for [FieldCraft](https://github.com/ExMonsterJoker/fieldcraft-WARP3D) (`fieldcraft-WARP3D`) — bringing WARP3D's 3D nonlinear fracture mechanics engine (`crates/fracture_engine`, domain $J$-integral and mixed-mode interaction integral `di*` capabilities) to memory-safe, zero-FFI Rust, with an upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
+This is a Rust port of [WARP3D](http://www.warp3d.net) for [FieldCraft](https://github.com/tangency-labs/fieldcraft) — bringing WARP3D's 3D nonlinear fracture mechanics engine (`crates/fracture_engine`, domain $J$-integral and mixed-mode interaction integral `di*` capabilities) to memory-safe, zero-FFI Rust, with an upcoming API 579-1 / ASME FFS-1 Part 9 Level 3 Fitness-For-Service (FFS) toolkit (`crates/ffs_part9`).
 
 [![Tier 1](https://github.com/ExMonsterJoker/WARP3D-RUST/actions/workflows/ci-tier1.yml/badge.svg)](.github/workflows/ci-tier1.yml)
 [![Tier 2](https://github.com/ExMonsterJoker/WARP3D-RUST/actions/workflows/ci-tier2-pr.yml/badge.svg)](.github/workflows/ci-tier2-pr.yml)
