@@ -82,6 +82,7 @@ flowchart LR
   - Two-state interaction integrals enforce mechanical-only linear-elastic fields (`FractureError::MechanicalOnlyViolation`) to preserve exact parity with WARP3D 18.5.0.
   - Combining crack-face tractions and active thermal strain in a single step is rejected (`FractureError::CombinedFaceTractionAndThermal`).
 - **Constitutive scope:** Layer 1A uses isothermal incremental $J_2$ plasticity (`Flow::Table`); Ramberg-Osgood deformation plasticity (`mm02.f`) is deferred to Phase 5.
+- **Performance & small-strain envelope:** On ~51k-DOF 3D EPFM benchmarks (`BM-06b`), the pure-Rust sparse Cholesky solve is ~5× slower than WARP3D 18.5.0 (~14 min vs. ~2 min 54 s), and adaptive step cutbacks can continue past global plastic collapse ($L_{r,\max} = 1.18$); engineering applicability remains bounded by the API 579-1 FAD $L_{r,\max}$ cutoff.
 
 ---
 
@@ -109,6 +110,7 @@ Following **ASME V&V 10-2019**, every benchmark is anchored to closed-form analy
 - **Determinism Audit:** `0-ULP` bit-identity (`f64::to_bits`), zero `HashMap`/`HashSet` in `crates/fracture_engine/src`
 - **`BM-01` 3-grid $\text{GCI}_{\text{fine}}$** (surface crack, $a/t=0.5, a/c=0.5$): **`0.0377%`** ($\phi = 15^\circ, p = 1.938$) and **`0.0470%`** ($\phi = 90^\circ, p = 3.155$) *(limit $\le 0.30\%$)*
 - **`BM-06` 3-grid $\text{GCI}_{\text{fine}}$** (1T C(T) EPFM, $a/W=0.50, n=10, L_r=1.0$): **`0.0196%`** ($p = 2.480$) *(limit $\le 0.30\%$)*
+- **`BM-06b` pressurized pipe component benchmark** (`KCSCLE1`, $R_i/t=10, a/t=0.50, a/c=0.40, n=10$): 3-grid elastic $\text{GCI}_{\text{fine}}$ **`0.1416%`** on $J$ / **`0.0706%`** on $K_J$ ($p_{\text{obs}} = 2.48\text{–}2.72$), elastic $K_J(90^\circ)$ within **`+0.73%`** of API 579-1 Table 9B.12 and **`+0.022%`** of WARP3D 18.5.0, EPFM $J$ within **`+0.04%–+0.37%`** ($\le 0.18\%$ on $K_J$) of WARP3D through $L_r = 1.155$, and identical API 579-1 Option 2 FAD transition (`SAFE` at $L_r = 1.045$ → `UNSAFE` at $L_r = 1.100$)
 - **`BM-01b` penny-crack convergence order $p_{\text{obs}}$:** **`4.325`** (`k1→k2`), **`2.674`** (`k2→k3`) *(limit $\ge 1.70$)*
 - **Fixture Provenance:** `37` SHA-256-verified compressed meshes (`14.0 MB` / `26.2 MB` cap) and `43` WARP3D 18.5.0 golden fixtures (`179.8 KB`)
 
